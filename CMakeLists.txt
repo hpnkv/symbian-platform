@@ -171,7 +171,7 @@ if(SYMBIAN_INDEX_GUEST_PROBES)
     target_include_directories(symbian_index_mbedtls PRIVATE
       "${MBEDTLS_SOURCE}/include" "${CMAKE_CURRENT_BINARY_DIR}/mbedtls-fixtures")
     target_compile_definitions(symbian_index_mbedtls PRIVATE
-      MBEDTLS_STATIC MBEDTLS_SSL_PROTO_TLS1_3 SYMBIAN_MBEDTLS_GUEST=1
+      __SOFTFP= MBEDTLS_STATIC MBEDTLS_SSL_PROTO_TLS1_3 SYMBIAN_MBEDTLS_GUEST=1
       MBEDTLS_USER_CONFIG_FILE="symbian_mbedtls/config.h")
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/mbedtls-fixtures")
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/mbedtls-fixtures/test_certificate.h" "")
@@ -193,7 +193,12 @@ if(SYMBIAN_INDEX_GUEST_PROBES)
   set_source_files_properties(
     "${CMAKE_SOURCE_DIR}/probes/runtime_probe/exception_contract.cc"
     "${CMAKE_SOURCE_DIR}/probes/runtime_probe/exception_metadata_contract.cc"
+    "${CMAKE_SOURCE_DIR}/probes/cpp_exception_probe/main.cc"
+    "${CMAKE_SOURCE_DIR}/probes/cpp_exception_probe/throw.cc"
     PROPERTIES COMPILE_OPTIONS "-fexceptions;-frtti;-fno-pic")
+  set_source_files_properties(
+    "${CMAKE_SOURCE_DIR}/probes/cpp_abi_probe/probe.cc"
+    PROPERTIES COMPILE_OPTIONS "-frtti;-femulated-tls")
   include(cmake/SymbianNativeExamples.cmake)
   # Registered applications own their actual CMake targets. Discover root
   # projects, examples and probes rather than adding a rule per app.

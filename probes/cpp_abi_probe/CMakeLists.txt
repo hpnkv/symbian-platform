@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.28)
+project(cpp_abi_probe LANGUAGES CXX ASM)
+include(SymbianApp)
+include(SymbianNativeSurface)
+include(SymbianGuestServices)
+
+symbian_add_executable(cpp_abi_probe probe.cc log.cc)
+symbian_enable_cpp_rtti(cpp_abi_probe)
+symbian_enable_emulated_tls(cpp_abi_probe)
+symbian_set_default_thread_stack_sizes(cpp_abi_probe 262144 65536)
+symbian_publish_executable(cpp_abi_probe UID3 0xe00050b4)
