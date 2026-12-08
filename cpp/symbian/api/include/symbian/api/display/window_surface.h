@@ -38,6 +38,8 @@ enum class WindowInputKind {
   kFocusLost,
   kCloseRequested,
   kDisplayChanged,
+  // A translated character from Window Server's key event stream.
+  kCharacter,
 };
 
 enum class WindowKey {
@@ -57,6 +59,14 @@ struct WindowInput {
   int x = 0;
   int y = 0;
   WindowKey key = WindowKey::kUnknown;
+  // Touch contact number; nonzero only for secondary multi-touch contacts.
+  int pointer = 0;
+  // Native EStdKey scan code for key events.
+  int scan_code = 0;
+  // Unicode code point for kCharacter.
+  std::uint32_t character = 0;
+  // Window Server auto-repeat count for key and character events.
+  int repeats = 0;
 };
 
 /** @brief A live RGB565 bitmap view owned by its WindowSurface. */
@@ -102,6 +112,13 @@ struct WindowSurfaceOptions {
   // changes. Window layout and pointer events remain in logical coordinates.
   // This avoids replacing a camera's surface merely to rotate its controls.
   bool fixed_egl_orientation = false;
+  // Report each capacitive contact separately instead of only the first.
+  bool multi_touch = false;
+  // Ask Avkon for the device's landscape layout. The window may still open
+  // in portrait and change size later, reported by kDisplayChanged.
+  bool prefer_landscape = false;
+  // Deliver kCharacter events in addition to key down and up events.
+  bool characters = false;
 };
 
 /**

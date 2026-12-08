@@ -1,15 +1,17 @@
 // Copyright 2026 The Symbian SDK Authors.
 // Licensed under the Apache License, Version 2.0.
 
-#include <absl/status/status_macros.h>
 #include "symbian/api/display/gles_window_context.h"
 
+#include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <new>
 #include <string>
 #include <utility>
 
 #include <EGL/egl.h>
+#include <GLES2/gl2.h>
 #include <e32std.h>
 
 namespace symbian::api::display {
@@ -114,20 +116,37 @@ GlesWindowContext& GlesWindowContext::operator=(
 absl::StatusOr<GlesWindowContext> GlesWindowContext::Create(
     WindowSurface* absl_nonnull window, int major_version,
     GlesContextFormat format) {
+  void* absl_nullable native_window = window->NativeWindowHandle();
+  if (native_window == nullptr) {
+    return absl::InvalidArgumentError("open native window required");
+  }
+  return CreateForNativeWindow(native_window, major_version, format);
+}
+
+absl::StatusOr<GlesWindowContext> GlesWindowContext::CreateForNativeWindow(
+    void* absl_nonnull native_window, int major_version,
+    GlesContextFormat format, int alpha_bits) {
   GlesWindowContext result;
   if (result.impl_ == nullptr) {
     return absl::ResourceExhaustedError("EGL context owner allocation failed");
   }
-  ABSL_RETURN_IF_ERROR(result.Open(window, major_version, format));
+  if (auto status =
+          result.Open(native_window, major_version, format, alpha_bits);
+      !status.ok()) {
+    return status;
+  }
   return result;
 }
 
 absl::StatusOr<std::unique_ptr<GlesWindowContext>>
 GlesWindowContext::CreateUnique(WindowSurface* absl_nonnull window,
                                 int major_version, GlesContextFormat format) {
-  ABSL_ASSIGN_OR_RETURN(auto created, Create(window, major_version, format));
+  auto created = Create(window, major_version, format);
+  if (!created.ok()) {
+    return created.status();
+  }
   std::unique_ptr<GlesWindowContext> owner(
-      new (std::nothrow) GlesWindowContext(std::move(created)));
+      new (std::nothrow) GlesWindowContext(std::move(*created)));
   if (owner == nullptr) {
     return absl::ResourceExhaustedError("EGL context owner allocation failed");
   }
@@ -139,18 +158,17 @@ GlesWindowContext::~GlesWindowContext() {
   delete impl_;
 }
 
-absl::Status GlesWindowContext::Open(WindowSurface* absl_nonnull window,
+absl::Status GlesWindowContext::Open(void* absl_nonnull native_window,
                                      int major_version,
-                                     GlesContextFormat format) {
+                                     GlesContextFormat format, int alpha_bits) {
   if (impl_ == nullptr) {
     return absl::ResourceExhaustedError("EGL owner allocation failed");
   }
   if (is_open()) {
     return absl::FailedPreconditionError("EGL context already open");
   }
-  void* absl_nullable native_window = window->NativeWindowHandle();
-  if (native_window == nullptr || major_version != 2 || format.red_bits < 0 ||
-      format.green_bits < 0 || format.blue_bits < 0 || format.depth_bits < 0) {
+  if (major_version != 2 || format.red_bits < 0 || format.green_bits < 0 ||
+      format.blue_bits < 0 || format.depth_bits < 0 || alpha_bits < 0) {
     return absl::InvalidArgumentError("open window and OpenGL ES 2 required");
   }
   impl_->display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
@@ -167,19 +185,12 @@ absl::Status GlesWindowContext::Open(WindowSurface* absl_nonnull window,
     impl_->Close();
     return error;
   }
-  const EGLint attributes[] = {EGL_SURFACE_TYPE,
-                               EGL_WINDOW_BIT,
-                               EGL_RENDERABLE_TYPE,
-                               EGL_OPENGL_ES2_BIT,
-                               EGL_RED_SIZE,
-                               format.red_bits,
-                               EGL_GREEN_SIZE,
-                               format.green_bits,
-                               EGL_BLUE_SIZE,
-                               format.blue_bits,
-                               EGL_DEPTH_SIZE,
-                               format.depth_bits,
-                               EGL_NONE};
+  const EGLint attributes[] = {
+      EGL_SURFACE_TYPE,   EGL_WINDOW_BIT,    EGL_RENDERABLE_TYPE,
+      EGL_OPENGL_ES2_BIT, EGL_RED_SIZE,      format.red_bits,
+      EGL_GREEN_SIZE,     format.green_bits, EGL_BLUE_SIZE,
+      format.blue_bits,   EGL_DEPTH_SIZE,    format.depth_bits,
+      EGL_ALPHA_SIZE,     alpha_bits,        EGL_NONE};
   EGLConfig config = 0;
   if (EGLint count = 0;
       !eglChooseConfig(impl_->display, attributes, &config, 1, &count) ||
@@ -338,10 +349,178 @@ void GlesWindowContext::Close() {
   }
 }
 
+namespace {
+
+using Core = GlesWindowContext::Procedure;
+
+struct CoreProcedure {
+  std::string_view name;
+  Core procedure;
+};
+
+// Symbian's eglGetProcAddress returns extensions only. Loaders such as glad
+// and SDL_GL_GetProcAddress also request the statically exported core API.
+// Sorted by name for binary search.
+const CoreProcedure kCoreProcedures[] = {
+    {"glActiveTexture", reinterpret_cast<Core>(&glActiveTexture)},
+    {"glAttachShader", reinterpret_cast<Core>(&glAttachShader)},
+    {"glBindAttribLocation", reinterpret_cast<Core>(&glBindAttribLocation)},
+    {"glBindBuffer", reinterpret_cast<Core>(&glBindBuffer)},
+    {"glBindFramebuffer", reinterpret_cast<Core>(&glBindFramebuffer)},
+    {"glBindRenderbuffer", reinterpret_cast<Core>(&glBindRenderbuffer)},
+    {"glBindTexture", reinterpret_cast<Core>(&glBindTexture)},
+    {"glBlendColor", reinterpret_cast<Core>(&glBlendColor)},
+    {"glBlendEquation", reinterpret_cast<Core>(&glBlendEquation)},
+    {"glBlendEquationSeparate", reinterpret_cast<Core>(&glBlendEquationSeparate)},
+    {"glBlendFunc", reinterpret_cast<Core>(&glBlendFunc)},
+    {"glBlendFuncSeparate", reinterpret_cast<Core>(&glBlendFuncSeparate)},
+    {"glBufferData", reinterpret_cast<Core>(&glBufferData)},
+    {"glBufferSubData", reinterpret_cast<Core>(&glBufferSubData)},
+    {"glCheckFramebufferStatus", reinterpret_cast<Core>(&glCheckFramebufferStatus)},
+    {"glClear", reinterpret_cast<Core>(&glClear)},
+    {"glClearColor", reinterpret_cast<Core>(&glClearColor)},
+    {"glClearDepthf", reinterpret_cast<Core>(&glClearDepthf)},
+    {"glClearStencil", reinterpret_cast<Core>(&glClearStencil)},
+    {"glColorMask", reinterpret_cast<Core>(&glColorMask)},
+    {"glCompileShader", reinterpret_cast<Core>(&glCompileShader)},
+    {"glCompressedTexImage2D", reinterpret_cast<Core>(&glCompressedTexImage2D)},
+    {"glCompressedTexSubImage2D", reinterpret_cast<Core>(&glCompressedTexSubImage2D)},
+    {"glCopyTexImage2D", reinterpret_cast<Core>(&glCopyTexImage2D)},
+    {"glCopyTexSubImage2D", reinterpret_cast<Core>(&glCopyTexSubImage2D)},
+    {"glCreateProgram", reinterpret_cast<Core>(&glCreateProgram)},
+    {"glCreateShader", reinterpret_cast<Core>(&glCreateShader)},
+    {"glCullFace", reinterpret_cast<Core>(&glCullFace)},
+    {"glDeleteBuffers", reinterpret_cast<Core>(&glDeleteBuffers)},
+    {"glDeleteFramebuffers", reinterpret_cast<Core>(&glDeleteFramebuffers)},
+    {"glDeleteProgram", reinterpret_cast<Core>(&glDeleteProgram)},
+    {"glDeleteRenderbuffers", reinterpret_cast<Core>(&glDeleteRenderbuffers)},
+    {"glDeleteShader", reinterpret_cast<Core>(&glDeleteShader)},
+    {"glDeleteTextures", reinterpret_cast<Core>(&glDeleteTextures)},
+    {"glDepthFunc", reinterpret_cast<Core>(&glDepthFunc)},
+    {"glDepthMask", reinterpret_cast<Core>(&glDepthMask)},
+    {"glDepthRangef", reinterpret_cast<Core>(&glDepthRangef)},
+    {"glDetachShader", reinterpret_cast<Core>(&glDetachShader)},
+    {"glDisable", reinterpret_cast<Core>(&glDisable)},
+    {"glDisableVertexAttribArray", reinterpret_cast<Core>(&glDisableVertexAttribArray)},
+    {"glDrawArrays", reinterpret_cast<Core>(&glDrawArrays)},
+    {"glDrawElements", reinterpret_cast<Core>(&glDrawElements)},
+    {"glEnable", reinterpret_cast<Core>(&glEnable)},
+    {"glEnableVertexAttribArray", reinterpret_cast<Core>(&glEnableVertexAttribArray)},
+    {"glFinish", reinterpret_cast<Core>(&glFinish)},
+    {"glFlush", reinterpret_cast<Core>(&glFlush)},
+    {"glFramebufferRenderbuffer", reinterpret_cast<Core>(&glFramebufferRenderbuffer)},
+    {"glFramebufferTexture2D", reinterpret_cast<Core>(&glFramebufferTexture2D)},
+    {"glFrontFace", reinterpret_cast<Core>(&glFrontFace)},
+    {"glGenBuffers", reinterpret_cast<Core>(&glGenBuffers)},
+    {"glGenFramebuffers", reinterpret_cast<Core>(&glGenFramebuffers)},
+    {"glGenRenderbuffers", reinterpret_cast<Core>(&glGenRenderbuffers)},
+    {"glGenTextures", reinterpret_cast<Core>(&glGenTextures)},
+    {"glGenerateMipmap", reinterpret_cast<Core>(&glGenerateMipmap)},
+    {"glGetActiveAttrib", reinterpret_cast<Core>(&glGetActiveAttrib)},
+    {"glGetActiveUniform", reinterpret_cast<Core>(&glGetActiveUniform)},
+    {"glGetAttachedShaders", reinterpret_cast<Core>(&glGetAttachedShaders)},
+    {"glGetAttribLocation", reinterpret_cast<Core>(&glGetAttribLocation)},
+    {"glGetBooleanv", reinterpret_cast<Core>(&glGetBooleanv)},
+    {"glGetBufferParameteriv", reinterpret_cast<Core>(&glGetBufferParameteriv)},
+    {"glGetError", reinterpret_cast<Core>(&glGetError)},
+    {"glGetFloatv", reinterpret_cast<Core>(&glGetFloatv)},
+    {"glGetFramebufferAttachmentParameteriv", reinterpret_cast<Core>(&glGetFramebufferAttachmentParameteriv)},
+    {"glGetIntegerv", reinterpret_cast<Core>(&glGetIntegerv)},
+    {"glGetProgramInfoLog", reinterpret_cast<Core>(&glGetProgramInfoLog)},
+    {"glGetProgramiv", reinterpret_cast<Core>(&glGetProgramiv)},
+    {"glGetRenderbufferParameteriv", reinterpret_cast<Core>(&glGetRenderbufferParameteriv)},
+    {"glGetShaderInfoLog", reinterpret_cast<Core>(&glGetShaderInfoLog)},
+    {"glGetShaderPrecisionFormat", reinterpret_cast<Core>(&glGetShaderPrecisionFormat)},
+    {"glGetShaderSource", reinterpret_cast<Core>(&glGetShaderSource)},
+    {"glGetShaderiv", reinterpret_cast<Core>(&glGetShaderiv)},
+    {"glGetString", reinterpret_cast<Core>(&glGetString)},
+    {"glGetTexParameterfv", reinterpret_cast<Core>(&glGetTexParameterfv)},
+    {"glGetTexParameteriv", reinterpret_cast<Core>(&glGetTexParameteriv)},
+    {"glGetUniformLocation", reinterpret_cast<Core>(&glGetUniformLocation)},
+    {"glGetUniformfv", reinterpret_cast<Core>(&glGetUniformfv)},
+    {"glGetUniformiv", reinterpret_cast<Core>(&glGetUniformiv)},
+    {"glGetVertexAttribPointerv", reinterpret_cast<Core>(&glGetVertexAttribPointerv)},
+    {"glGetVertexAttribfv", reinterpret_cast<Core>(&glGetVertexAttribfv)},
+    {"glGetVertexAttribiv", reinterpret_cast<Core>(&glGetVertexAttribiv)},
+    {"glHint", reinterpret_cast<Core>(&glHint)},
+    {"glIsBuffer", reinterpret_cast<Core>(&glIsBuffer)},
+    {"glIsEnabled", reinterpret_cast<Core>(&glIsEnabled)},
+    {"glIsFramebuffer", reinterpret_cast<Core>(&glIsFramebuffer)},
+    {"glIsProgram", reinterpret_cast<Core>(&glIsProgram)},
+    {"glIsRenderbuffer", reinterpret_cast<Core>(&glIsRenderbuffer)},
+    {"glIsShader", reinterpret_cast<Core>(&glIsShader)},
+    {"glIsTexture", reinterpret_cast<Core>(&glIsTexture)},
+    {"glLineWidth", reinterpret_cast<Core>(&glLineWidth)},
+    {"glLinkProgram", reinterpret_cast<Core>(&glLinkProgram)},
+    {"glPixelStorei", reinterpret_cast<Core>(&glPixelStorei)},
+    {"glPolygonOffset", reinterpret_cast<Core>(&glPolygonOffset)},
+    {"glReadPixels", reinterpret_cast<Core>(&glReadPixels)},
+    {"glReleaseShaderCompiler", reinterpret_cast<Core>(&glReleaseShaderCompiler)},
+    {"glRenderbufferStorage", reinterpret_cast<Core>(&glRenderbufferStorage)},
+    {"glSampleCoverage", reinterpret_cast<Core>(&glSampleCoverage)},
+    {"glScissor", reinterpret_cast<Core>(&glScissor)},
+    {"glShaderBinary", reinterpret_cast<Core>(&glShaderBinary)},
+    {"glShaderSource", reinterpret_cast<Core>(&glShaderSource)},
+    {"glStencilFunc", reinterpret_cast<Core>(&glStencilFunc)},
+    {"glStencilFuncSeparate", reinterpret_cast<Core>(&glStencilFuncSeparate)},
+    {"glStencilMask", reinterpret_cast<Core>(&glStencilMask)},
+    {"glStencilMaskSeparate", reinterpret_cast<Core>(&glStencilMaskSeparate)},
+    {"glStencilOp", reinterpret_cast<Core>(&glStencilOp)},
+    {"glStencilOpSeparate", reinterpret_cast<Core>(&glStencilOpSeparate)},
+    {"glTexImage2D", reinterpret_cast<Core>(&glTexImage2D)},
+    {"glTexParameterf", reinterpret_cast<Core>(&glTexParameterf)},
+    {"glTexParameterfv", reinterpret_cast<Core>(&glTexParameterfv)},
+    {"glTexParameteri", reinterpret_cast<Core>(&glTexParameteri)},
+    {"glTexParameteriv", reinterpret_cast<Core>(&glTexParameteriv)},
+    {"glTexSubImage2D", reinterpret_cast<Core>(&glTexSubImage2D)},
+    {"glUniform1f", reinterpret_cast<Core>(&glUniform1f)},
+    {"glUniform1fv", reinterpret_cast<Core>(&glUniform1fv)},
+    {"glUniform1i", reinterpret_cast<Core>(&glUniform1i)},
+    {"glUniform1iv", reinterpret_cast<Core>(&glUniform1iv)},
+    {"glUniform2f", reinterpret_cast<Core>(&glUniform2f)},
+    {"glUniform2fv", reinterpret_cast<Core>(&glUniform2fv)},
+    {"glUniform2i", reinterpret_cast<Core>(&glUniform2i)},
+    {"glUniform2iv", reinterpret_cast<Core>(&glUniform2iv)},
+    {"glUniform3f", reinterpret_cast<Core>(&glUniform3f)},
+    {"glUniform3fv", reinterpret_cast<Core>(&glUniform3fv)},
+    {"glUniform3i", reinterpret_cast<Core>(&glUniform3i)},
+    {"glUniform3iv", reinterpret_cast<Core>(&glUniform3iv)},
+    {"glUniform4f", reinterpret_cast<Core>(&glUniform4f)},
+    {"glUniform4fv", reinterpret_cast<Core>(&glUniform4fv)},
+    {"glUniform4i", reinterpret_cast<Core>(&glUniform4i)},
+    {"glUniform4iv", reinterpret_cast<Core>(&glUniform4iv)},
+    {"glUniformMatrix2fv", reinterpret_cast<Core>(&glUniformMatrix2fv)},
+    {"glUniformMatrix3fv", reinterpret_cast<Core>(&glUniformMatrix3fv)},
+    {"glUniformMatrix4fv", reinterpret_cast<Core>(&glUniformMatrix4fv)},
+    {"glUseProgram", reinterpret_cast<Core>(&glUseProgram)},
+    {"glValidateProgram", reinterpret_cast<Core>(&glValidateProgram)},
+    {"glVertexAttrib1f", reinterpret_cast<Core>(&glVertexAttrib1f)},
+    {"glVertexAttrib1fv", reinterpret_cast<Core>(&glVertexAttrib1fv)},
+    {"glVertexAttrib2f", reinterpret_cast<Core>(&glVertexAttrib2f)},
+    {"glVertexAttrib2fv", reinterpret_cast<Core>(&glVertexAttrib2fv)},
+    {"glVertexAttrib3f", reinterpret_cast<Core>(&glVertexAttrib3f)},
+    {"glVertexAttrib3fv", reinterpret_cast<Core>(&glVertexAttrib3fv)},
+    {"glVertexAttrib4f", reinterpret_cast<Core>(&glVertexAttrib4f)},
+    {"glVertexAttrib4fv", reinterpret_cast<Core>(&glVertexAttrib4fv)},
+    {"glVertexAttribPointer", reinterpret_cast<Core>(&glVertexAttribPointer)},
+    {"glViewport", reinterpret_cast<Core>(&glViewport)},
+};
+
+}  // namespace
+
 GlesWindowContext::Procedure absl_nullable GlesWindowContext::GetProcAddress(
     std::string_view name) {
   if (name.empty() || name.size() >= 128) {
     return nullptr;
+  }
+  const auto* absl_nonnull end = std::end(kCoreProcedures);
+  const auto* absl_nonnull found = std::lower_bound(
+      std::begin(kCoreProcedures), end, name,
+      [](const CoreProcedure& entry, std::string_view key) {
+        return entry.name < key;
+      });
+  if (found != end && found->name == name) {
+    return found->procedure;
   }
   char terminated[128];
   std::memcpy(terminated, name.data(), name.size());

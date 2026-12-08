@@ -23,15 +23,22 @@ imports and adds the compatible runtime. The ELF keeps source symbols for
 debugging. Creating this target alone does not produce an E32 executable.
 
 `symbian_publish_executable(<target> UID3 <uid>
-[CAPABILITIES <mask>] [PROJECT_DLLS BUNDLE|RUNTIME]
+[CAPABILITIES <mask>] [HEAP_MIN <bytes>] [HEAP_MAX <bytes>]
+[STACK_SIZE <bytes>] [PROJECT_DLLS BUNDLE|RUNTIME]
 [IMPORT_PROXIES <paths>...])` converts that ELF to `e32/<target>.exe` and adds
 the `<target>_e32` build target. The UID3 is required; the package UID in
 `symbian.toml` is a separate identity. `CAPABILITIES` passes the image's
-capability mask to the converter. Normal `Symbian::` links provide import
+capability mask to the converter. EKA2 executables can set `HEAP_MIN`,
+`HEAP_MAX` and `STACK_SIZE` in decimal or hexadecimal bytes. Defaults are
+4 KiB, 1 MiB and 64 KiB respectively. The converter writes the sizes before
+computing the header CRC. Normal `Symbian::` links provide import
 proxies automatically; `IMPORT_PROXIES` is an advanced escape hatch for an
 independently supplied frozen interface. The SDK validates the selected
 architecture, ABI flags and native API payloads at configuration or
-generation, then validates E32 conversion at build time.
+generation, then validates E32 conversion at build time. The firmware
+enforces its own user-thread stack limit when loading the executable.
+Published EKA2 source uses 80 KiB for the ARM moving and multiple memory
+models and 1 MiB for the flexible memory model.
 
 When the linked graph contains a project-built DLL, select one deployment
 policy explicitly. `PROJECT_DLLS BUNDLE` places those DLLs in the SIS beside
@@ -44,6 +51,55 @@ source tree.
 In the root IDE's guest-index profile, the executable and library ELF targets
 remain available for analysis; E32 publication is skipped when that profile
 has no host converter. A normal source or installed-SDK build publishes E32.
+
+For a mimalloc runtime, `symbian_set_mimalloc_address_budget(<target> <MiB>)`
+sets the executable's virtual address reservation limit from 16 to 1024 MiB.
+This limit applies to the process-owned RChunks used by mimalloc.
+
+For Open C Streams applications, `symbian_enable_cpp_rtti(<target>)` enables
+RTTI for the target's declared C++ sources and uses the original
+`drtaeabi.dll` ABI. Use consistent RTTI flags for the sources and libraries
+that define the shared class hierarchy. This helper leaves exception settings
+to `symbian_enable_cpp_exceptions`.
+
+`symbian_enable_emulated_tls(<target>)` enables Clang's emulated
+`thread_local` in a standard SDK Open C executable. The TLS profile uses
+pthread storage rather than ELF TLS. Its lifecycle covers the initial
+application thread and Open C pthreads.
+
+Include `SymbianGuestServices` for SDK helpers compiled with the consuming
+executable's runtime:
+
+- `symbian_enable_guest_services(<target>)` provides a joinable Open C thread
+  with ordered stack-size selection and runtime allocator registration. It
+  also provides the process private path using its executable drive and SID.
+- `symbian_enable_pcm16(<target>)` provides DevSound PCM negotiation and
+  buffer access. Applications retain control of the active scheduler and
+  supply samples on its owner thread.
+- `symbian_enable_volume_keys(<target>)` exposes a RemCon listener for volume
+  press/click events on an active scheduler. The application chooses what
+  each step changes.
+- `symbian_set_default_thread_stack_sizes(<target> <bytes>...)` tries the
+  specified stack sizes for Open C thread creation with null attributes,
+  including `std::thread`. The SDK registers these workers with the default
+  allocator and preserves explicit pthread attributes. If every size fails,
+  the constructor follows the configured C++ runtime's usual failure policy.
+
+`symbian-native svg-mif --input SVG --output MIF` uses the SDK's SVG icon
+encoder for custom SIS layouts.
+
+## SDL3 application settings
+
+Enable `SYMBIAN_SDL3_APP` before adding the SDL3 source directory and link
+`symbian_portable_sdl3_app`. Call `symbian_configure_sdl3_app(<target> ...)`
+after creating the executable to select any of the following settings:
+
+| Setting | Behavior |
+| --- | --- |
+| `RESOURCE_FOLDER <folder>` | Set the SDL base path on the executable's drive. The base path defaults to the application private directory. |
+| `LANDSCAPE` | Request a fullscreen landscape window from the S60 Avkon service. On a portrait GLES surface the backend rotates the presented frame. |
+| `SECOND_TOUCH_RIGHT_CLICK` | Map a second touch to the right mouse button and continue emitting touch events. |
+| `INITIAL_VOLUME <percent>` | Set initial DevSound volume to 0–100 percent. The default is 100 percent; hardware volume keys adjust it in 10-point steps. |
 
 ## Project libraries
 
@@ -80,6 +136,25 @@ The named sources should be the files that invoke leaving functions or
 `TRAP`. The helper requires at least one source. Runtime handling of every
 possible native leave is still an empirical compatibility question for each
 firmware; compiler acceptance and E32 conversion alone do not establish it.
+
+## C++ exceptions
+
+`symbian_enable_cpp_exceptions(<target> SOURCES <files>...)` enables C++
+exceptions and RTTI for the listed sources and selects the Streams runtime.
+List each source that throws, catches, or needs to run destructors while an
+exception propagates through it.
+
+```cmake
+symbian_add_executable(my_app main.cc reader.cc)
+symbian_enable_cpp_exceptions(my_app SOURCES main.cc reader.cc)
+symbian_publish_executable(my_app UID3 0xe0000123)
+```
+
+Use `symbian_enable_native_leaves` for sources that call Symbian leaving APIs.
+An application may use both helpers on the same target. The
+`probes/cpp_exception_probe` project checks a typed
+exception across source files, a destructor during unwinding, and a
+`std::runtime_error` caught as `std::exception`.
 
 ## Lower-level and validation helpers
 

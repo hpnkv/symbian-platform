@@ -1,4 +1,4 @@
-/* SDL3 3.2.22 guest configuration. Upstream SDL license applies. */
+/* SDL3 guest configuration. Upstream SDL license applies. */
 #ifndef SDL_build_config_h_
 #define SDL_build_config_h_
 
@@ -53,9 +53,22 @@
 #define SDL_TRAY_DUMMY 1
 #define SDL_PROCESS_DUMMY 1
 #define SDL_LOADSO_DUMMY 1
+#if defined(SYMBIAN_SDL3_APP)
+/* filesystem.cc maps the executable drive's private and resource folders. */
+#define SDL_FILESYSTEM_SYMBIAN 1
+#define SDL_FSOPS_POSIX 1
+#else
 #define SDL_FILESYSTEM_DUMMY 1
 #define SDL_FSOPS_DUMMY 1
+#endif
+#if defined(SYMBIAN_SDL3_APP)
+#define SDL_AUDIO_DRIVER_PRIVATE 1
+#define SDL_THREAD_PTHREAD 1
+#define SDL_THREAD_PTHREAD_RECURSIVE_MUTEX 1
+#define HAVE_SEM_TIMEDWAIT 1
+#else
 #define SDL_THREADS_DISABLED 1
+#endif
 #define SDL_TIMERS_DISABLED 1
 
 #endif
