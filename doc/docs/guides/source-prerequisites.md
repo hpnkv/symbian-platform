@@ -209,9 +209,9 @@ git -C .symbian/rcomp-epl-research checkout \
   d3c2eadd3ff7826bdf9e1d92f447c357571af18b
 ```
 
-Apply the three maintained LLVM source patches from the repository root.
-They supply the Symbian clock and atomic contracts and ARMv5-compatible
-software floating-point instructions:
+Apply the maintained LLVM source patches from the repository root.
+They supply the Symbian clock, atomic and filesystem contracts and
+ARMv5-compatible software floating-point instructions.
 
 ```sh
 git -C research/upstream/llvm-project apply \
@@ -219,7 +219,13 @@ git -C research/upstream/llvm-project apply \
 git -C research/upstream/llvm-project apply \
   ../../../research/llvm/symbian-libcxx-chrono.patch
 git -C research/upstream/llvm-project apply \
+  ../../../research/llvm/symbian-libcxx-filesystem.patch
+git -C research/upstream/llvm-project apply \
+  ../../../research/llvm/symbian-libcxx-charconv.patch
+git -C research/upstream/llvm-project apply \
   ../../../research/llvm/symbian-compiler-rt-armv5-softdouble.patch
+git -C research/upstream/llvm-project apply \
+  ../../../research/llvm/symbian-compiler-rt-emutls.patch
 ```
 
 Apply each patch once. To check an existing patched checkout, use

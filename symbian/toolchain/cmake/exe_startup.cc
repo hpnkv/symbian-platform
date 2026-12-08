@@ -15,6 +15,10 @@ static_assert(sizeof(SStdEpocThreadCreateInfo) == 64);
 
 extern int main(int argc, char* absl_nullable* absl_nonnull argv);
 
+#ifdef SYMBIAN_EMULATED_TLS
+extern "C" void SymbianRuntimeFinishEmulatedTls();
+#endif
+
 #ifdef SYMBIAN_NATIVE_LEAVES
 // Original CallThrdProcEntry constructs TCppRTExceptionsGlobals before DLL
 // initialization, on every thread. Its ARM32 ABI is 32 bytes of thread globals
@@ -40,6 +44,9 @@ extern "C" void SymbianRunThread(TInt reason,
     if (secondary) {
       // Original EUSER startup calls the RThread callback on its own heap.
       result = info->iFunction(info->iPtr);
+#ifdef SYMBIAN_EMULATED_TLS
+      SymbianRuntimeFinishEmulatedTls();
+#endif
     } else {
       User::InitProcess();
       SymbianRuntimeRunInitializers();
@@ -51,6 +58,9 @@ extern "C" void SymbianRunThread(TInt reason,
         char* absl_nullable argv[] = {name, nullptr};
         result = main(1, argv);
       }
+#ifdef SYMBIAN_EMULATED_TLS
+      SymbianRuntimeFinishEmulatedTls();
+#endif
       SymbianRuntimeRunFinalizers();
       delete cleanup;
     }

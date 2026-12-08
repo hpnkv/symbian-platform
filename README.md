@@ -29,8 +29,9 @@ image layout and OS import libraries.
 The modern runtime, GUI and networking APIs require EKA2. EKA1 does not yet
 provide those libraries or legacy SIS packaging. TLS requires a secure entropy
 source for the actual target; the supplied emulator adapter is specific to its
-patched firmware profile. Camera capture, modern sensor/media APIs, general C++
-TLS and thrown C++ exceptions are unsupported. See the
+patched firmware profile. Camera capture, modern sensor/media APIs and general
+C++ TLS are unsupported. EKA2 applications may opt individual sources into
+[C++ exception handling](doc/docs/reference/cmake-api.md#c-exceptions). See the
 [capability guide](doc/docs/capabilities/index.md) for component requirements.
 
 Firmware and original OS DLL implementations are supplied separately and are

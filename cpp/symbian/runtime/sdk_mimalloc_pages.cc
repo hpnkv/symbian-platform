@@ -9,6 +9,8 @@
 
 #include "abi.h"
 
+extern "C" unsigned int SymbianRuntimeMimallocAddressBudget();
+
 namespace {
 // Page requests are rare. A bounded process table keeps chunk handles alive
 // across thread exit without allocating metadata from a thread-local heap.
@@ -60,8 +62,9 @@ bool PageMultiple(size_t value, int page_size) {
 }
 
 bool ReserveAddressBudget(unsigned int capacity) {
+  const unsigned int budget = SymbianRuntimeMimallocAddressBudget();
   unsigned int prior = __atomic_load_n(&g_reserved_bytes, __ATOMIC_RELAXED);
-  while (prior <= kAddressBudget && capacity <= kAddressBudget - prior) {
+  while (prior <= budget && capacity <= budget - prior) {
     if (__atomic_compare_exchange_n(&g_reserved_bytes, &prior, prior + capacity,
                                     false, __ATOMIC_ACQ_REL,
                                     __ATOMIC_RELAXED)) {
@@ -255,7 +258,7 @@ extern "C" unsigned int SymbianRuntimeMimallocReservedBytes() {
   return __atomic_load_n(&g_reserved_bytes, __ATOMIC_RELAXED);
 }
 
-extern "C" unsigned int SymbianRuntimeMimallocAddressBudget() {
+extern "C" [[gnu::weak]] unsigned int SymbianRuntimeMimallocAddressBudget() {
   return kAddressBudget;
 }
 

@@ -86,6 +86,7 @@ class ReleaseAssetsTest(unittest.TestCase):
                     "proxies/euser-eka1/euser.dso",
                     "proxies/estlib-legacy/estlib.dso",
                     "lib/armv5t/libsymbian_guest_runtime_legacy_eka2.a",
+                    "include/legacy-config/__config_site",
                     "include/symbian/api/text/utf8.h",
                     *(
                         f"lib/{target}/libsymbian_portable_{sdl}.a"

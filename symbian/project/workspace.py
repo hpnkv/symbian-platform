@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import json
+import os
 import shutil
 import time
 from datetime import datetime, timezone
@@ -205,15 +206,24 @@ def _prepare(root: Path) -> Path:
             dependency,
             ignore=shutil.ignore_patterns(".git"),
         )
+        # The staged copy has no .git directory. Stop Git from discovering
+        # the SDK repository and skipping patch paths outside this subfolder.
+        patch_env = {
+            **os.environ,
+            "GIT_CEILING_DIRECTORIES": str(staged),
+        }
         for name in (
             "symbian-platform.patch",
             "symbian-low-level-alloc.patch",
             "symbian-container-no-elf-tls.patch",
             "symbian-log-no-weak-gcov.patch",
         ):
+            patch = str(root / "research/abseil" / name)
+            run(["git", "apply", patch], cwd=dependency, env=patch_env)
             run(
-                ["git", "apply", str(root / "research/abseil" / name)],
+                ["git", "apply", "--reverse", "--check", patch],
                 cwd=dependency,
+                env=patch_env,
             )
 
     changed = []

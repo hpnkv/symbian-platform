@@ -68,6 +68,8 @@ LEGACY_SOURCE = """#include <atomic>
 #include "absl/strings/str_format.h"
 #include "symbian/api/text/utf8.h"
 
+static_assert(!_LIBCPP_HAS_FILESYSTEM);
+
 std::atomic<int> initialized{0};
 int Local() {
   static int value = [] { initialized.fetch_add(1); return 7; }();

@@ -1,7 +1,8 @@
 if(SYMBIAN_WORKSPACE_ABSEIL AND TARGET absl::statusor)
   add_library(SymbianAbseilStatusOr INTERFACE)
   target_link_libraries(SymbianAbseilStatusOr INTERFACE
-    absl::statusor absl::flat_hash_map absl::time Symbian::Streams Symbian::EUser)
+    absl::statusor absl::status_macros absl::flat_hash_map absl::time
+    absl::log_initialize absl::log_sink_registry Symbian::Streams Symbian::EUser)
   add_library(Symbian::AbseilStatusOr ALIAS SymbianAbseilStatusOr)
   return()
 endif()

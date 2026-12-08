@@ -11,6 +11,7 @@ extern "C" void* absl_nullable SymbianRuntimeMimallocAllocate(
 extern "C" void* absl_nullable SymbianRuntimeMimallocReallocate(
     void* absl_nullable pointer, unsigned int size);
 extern "C" void SymbianRuntimeMimallocFree(void* absl_nullable pointer);
+extern "C" bool SymbianRuntimeMimallocOwns(const void* absl_nonnull pointer);
 extern "C" void SymbianRuntimeMimallocCollect();
 extern "C" void SymbianRuntimeMimallocEnterThread();
 extern "C" void SymbianRuntimeMimallocLeaveThread();
@@ -98,6 +99,13 @@ extern "C" void* absl_nullable SymbianRuntimeReallocate(
 
 extern "C" void SymbianRuntimeFree(void* absl_nullable pointer) {
 #ifdef SYMBIAN_RUNTIME_MIMALLOC
+  // CBase supplies operator new through User::AllocZ but no operator delete,
+  // so deleting a guest-defined CBase subclass reaches the global delete with
+  // an EUSER heap cell. Return such cells to the thread's EUSER allocator.
+  if (pointer != nullptr && !SymbianRuntimeMimallocOwns(pointer)) {
+    User::Free(pointer);
+    return;
+  }
   SymbianRuntimeMimallocFree(pointer);
 #else
   if (pointer == nullptr) {
@@ -105,7 +113,9 @@ extern "C" void SymbianRuntimeFree(void* absl_nullable pointer) {
   }
   auto* absl_nonnull header = static_cast<AllocationHeader*>(pointer) - 1;
   if (header->magic != kAllocationMagic || header->heap == nullptr) {
-    SymbianRuntimeExit(SymbianRuntimeExitReason::kRuntimeContractFailure);
+    // A CBase subclass allocated through User::AllocZ has no runtime header.
+    User::Free(pointer);
+    return;
   }
   RHeap* absl_nullable heap = header->heap;
   header->magic = 0;
