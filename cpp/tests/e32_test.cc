@@ -42,6 +42,27 @@ TEST(E32Test, ConvertsSupportedExecutableWithStableIdentity) {
   EXPECT_EQ(*result, *ConvertPicExecutable(Executable(), 0xe0000808));
 }
 
+TEST(E32Test, PublishesProcessMemoryAndRejectsInvalidSizes) {
+  const ProcessMemory memory{
+      .heap_min = 0x100000, .heap_max = 0x4000000, .stack_size = 0x40000};
+  const auto image = ConvertPicExecutable(Executable(), 0xe0000808, 0, memory);
+  ASSERT_TRUE(image.ok()) << image.status();
+  const auto info = InspectImage(*image);
+  ASSERT_TRUE(info.ok()) << info.status();
+  EXPECT_EQ(info->memory.heap_min, memory.heap_min);
+  EXPECT_EQ(info->memory.heap_max, memory.heap_max);
+  EXPECT_EQ(info->memory.stack_size, memory.stack_size);
+  EXPECT_EQ(ConvertPicExecutable(Executable(), 0xe0000808, 0,
+                                 {.heap_min = 0x4000, .heap_max = 0x1000})
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(ConvertPicExecutable(Executable(), 0xe0000808, 0, {.stack_size = 0})
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+}
+
 TEST(E32Test, OptsInToNetworkServicesCapability) {
   constexpr uint32_t kNetworkServices = 1U << 13;
   const auto image =

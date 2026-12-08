@@ -27,6 +27,12 @@ struct ExportSlot {
   bool absent = false;
 };
 
+struct ProcessMemory {
+  uint32_t heap_min = 0x1000;
+  uint32_t heap_max = 0x100000;
+  uint32_t stack_size = 0x10000;
+};
+
 // Metadata for the narrow, uncompressed experimental profiles.
 // Successful inspection does not prove acceptance by a device loader.
 struct ImageInfo {
@@ -44,6 +50,7 @@ struct ImageInfo {
   uint32_t secure_id = 0;
   uint32_t capabilities = 0;
   bool dll = false;
+  ProcessMemory memory;
   uint32_t header_size = 0;
   // Code-relative offset of the verified Symbian EHABI descriptor, or zero.
   uint32_t exception_descriptor_offset = 0;
@@ -71,7 +78,8 @@ struct ImageInfo {
 // UID3 must be in the experimental unprotected 0xe0000000..0xefffffff range.
 absl::StatusOr<std::string> ConvertPicExecutable(std::string_view elf,
                                                  uint32_t uid3,
-                                                 uint32_t capabilities = 0);
+                                                 uint32_t capabilities = 0,
+                                                 ProcessMemory memory = {});
 
 // Opt-in EKA1 no-UI process profile: ARMv5T EABI input, an ARM callable
 // entry that returns an integer, one read-only PIC mapping, no writable
@@ -91,7 +99,7 @@ absl::StatusOr<std::string> ConvertEka1Executable(
 // Link with --emit-relocs and the import layout; all imports have zero addends.
 absl::StatusOr<std::string> ConvertImportedExecutable(
     std::string_view elf, const std::vector<std::string>& proxies,
-    uint32_t uid3, uint32_t capabilities = 0);
+    uint32_t uid3, uint32_t capabilities = 0, ProcessMemory memory = {});
 
 // Frozen function exports from a trusted retained-relocation EKA2 PIC image.
 // Emits count word, complete ordinal table, absence bitmap and code relocations
