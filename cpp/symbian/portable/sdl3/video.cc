@@ -3,10 +3,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <new>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -40,6 +42,10 @@ namespace {
 using symbian::api::display::WindowInput;
 using symbian::api::display::WindowInputKind;
 using symbian::api::display::WindowSize;
+
+// Room left in the 96-character AppArc window group name after the status
+// and UID fields.
+constexpr std::size_t kMaxTaskCaption = 80;
 
 #ifdef SYMBIAN_SDL3_APP
 constexpr SDL_TouchID kTouchId = 1;
@@ -124,7 +130,9 @@ class VideoOwner final {
   }
 #endif
 
-  bool Open(SDL_Window* absl_nonnull window) {
+  // The title names the window group, which the task switcher lists by UID
+  // and caption.
+  bool Open(SDL_Window* absl_nonnull window, std::string_view title) {
     if (window_ != nullptr) {
       return SDL_SetError("Only one window is supported");
     }
@@ -137,7 +145,7 @@ class VideoOwner final {
                .characters = true};
 #endif
     auto surface = symbian::api::display::WindowSurface::Create(
-        window->title == nullptr ? "" : window->title, options);
+        title.substr(0, kMaxTaskCaption), options);
     if (!surface.ok()) {
       return SDL_SetError("Window open: %s", surface.status().message().data());
     }
@@ -643,7 +651,11 @@ void VideoQuit(SDL_VideoDevice* absl_nonnull device) {
 
 bool CreateWindow(SDL_VideoDevice* absl_nonnull device,
                   SDL_Window* absl_nonnull window, SDL_PropertiesID props) {
-  return Owner(device)->Open(window);
+  // SDL assigns window->title only after this callback returns.
+  const char* absl_nullable title =
+      SDL_GetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING,
+                            window->title);
+  return Owner(device)->Open(window, title == nullptr ? "" : title);
 }
 
 void DestroyWindow(SDL_VideoDevice* absl_nonnull device,
