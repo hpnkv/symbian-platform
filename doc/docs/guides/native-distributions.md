@@ -74,6 +74,13 @@ This builds `build/hello_time/hello_time.elf` and
 `-DSYMBIAN_TARGET_ARCH=armv5t` to select ARMv5T. The included example is a real
 GUI application with a clock, bounded time log, and Clear/Exit controls.
 
+ARMv6 builds use software floating point by default. On ARM11 devices with
+VFPv2, configure `-DSYMBIAN_TARGET_FPU=vfpv2` to compile ARM-state code with
+VFP instructions. The calling convention stays soft-float, so the code links
+with the SDK libraries and system DLLs; the E32 header records the VFPv2
+requirement. ARMv6 Thumb cannot encode VFP instructions, so compile float-heavy
+sources with `-marm` to benefit.
+
 For your own executable target, publish E32 from CMake after linking it:
 
 ```cmake
