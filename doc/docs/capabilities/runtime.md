@@ -11,7 +11,7 @@ runtime dependencies.
 | CMake target | Facilities and requirements |
 | --- | --- |
 | `Symbian::Runtime` | Core libc++ containers, ownership, clocks, allocation and compiler helpers |
-| `Symbian::Streams` | Core runtime plus classic C/POSIX locale and string-stream formatting |
+| `Symbian::Streams` | Core runtime plus classic C/POSIX locale, string-stream formatting and standard exception RTTI |
 | `Symbian::LegacyEka2` | ARMv5T older-ROM streams runtime with SDK C, threading, math, UTF-8, file, formatting and time adapters; select `SYMBIAN_RUNTIME_LEGACY_EKA2=ON` for SDK component targets |
 | `Symbian::Threads` | Threaded runtime profile; firmware must provide the selected `libpthread.dll` imports |
 | `Symbian::AbseilStatusOr` | Status, StatusOr, Abseil logging, Cord, time and flat hash maps with the matching streams runtime |
@@ -69,15 +69,20 @@ The default `SYMBIAN_RUNTIME_MIMALLOC=ON` profile uses mimalloc 3.5.3 with
 process-owned `RChunk` storage, reserve/commit/decommit support and pthread
 cleanup. It reserves 8 MiB per virtual arena and defaults to a 64 MiB total
 chunk address budget. Configure `SYMBIAN_MIMALLOC_ADDRESS_BUDGET_MIB` from
-16 to 512. A source build needs `SYMBIAN_MIMALLOC_SOURCE` pointing to the
+16 to 512 for the runtime default. An executable can override that default
+with [`symbian_set_mimalloc_address_budget`](../reference/cmake-api.md).
+A source build needs `SYMBIAN_MIMALLOC_SOURCE` pointing to the
 pinned checkout. `SYMBIAN_RUNTIME_MIMALLOC=OFF` uses the original `RHeap`
 adapter. The native 64-bit atomic runtime uses that adapter and cannot be
 combined with the mimalloc profile.
 
 Thread registration must pair entry and exit. Direct `RThread::Create` threads
 must remain unregistered unless their owner supplies both; a native thread
-exit does not necessarily run pthread cleanup. General C++ `thread_local`,
-ELF TLS relocations and DLL TLS destruction are unsupported.
+exit does not necessarily run pthread cleanup. Open C Streams executables
+can opt into Clang's emulated `thread_local` with
+[`symbian_enable_emulated_tls`](../reference/cmake-api.md). Destructors run
+on normal exit from the SDK's initial thread and Open C pthreads. Native ELF
+TLS relocations and TLS in unloadable DLLs are outside this profile.
 
 Fatal libc++ preconditions and invalid no-exceptions thread operations exit
 with `KErrArgument` (-6). These exits are runtime contract failures, rather
@@ -208,8 +213,17 @@ fixtures. Formatting allocates a `std::string` and follows the ordinary fatal
 allocation-failure policy; it is not a fallible `StatusOr` operation.
 
 `Symbian::Streams` supports classic locale, C/POSIX locale names and
-`std::ostringstream`. It does not provide arbitrary named locales, file
-streams, general wide I/O, filesystem, random-device or timezone services.
+`std::ostringstream`. On the Open C profile it also provides
+`std::filesystem::path`, directory iteration, status and existence checks,
+the current and absolute paths, directory creation, single-entry removal,
+file size, link count, and reading last-write time. Paths use UTF-8, support
+drive letters and both directory separators, and prefer forward slashes.
+Use the `std::error_code` overloads for recoverable filesystem errors.
+The Open C profile also supports narrow `std::ifstream`, `std::ofstream`
+and `std::fstream` through Open C stdio, and floating-point `std::to_chars`
+from libc++ and Ryu. Floating-point `std::from_chars`, arbitrary named
+locales, general wide I/O, unlisted filesystem operations, random-device
+services and timezone services are unavailable.
 `std::promise` and `std::future` require an exception ABI that this profile
 does not supply; use the SDK Future/Task APIs instead.
 

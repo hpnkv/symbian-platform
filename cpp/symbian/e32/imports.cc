@@ -209,9 +209,11 @@ absl::StatusOr<ResolvedImports> ResolveImports(
       {0x6fffffff, static_cast<uint32_t>(needed_count)}};
   if (result.data_relocation_index != 0) {
     const Section& data_relocs = sections[result.data_relocation_index];
+    // Each entry becomes one E32 import fixup or absolute pointer, whose
+    // tables share the 65535-entry bound checked when the image is built.
     if (data_relocs.flags != 2 || data_relocs.info != 0 ||
         data_relocs.entry_size != 8 || data_relocs.size == 0 ||
-        data_relocs.size > 256 * 8 || data_relocs.size % 8) {
+        data_relocs.size > 65535 * 8 || data_relocs.size % 8) {
       return absl::DataLossError("Invalid imported data relocation table");
     }
     expected.emplace(17, data_relocs.address);  // DT_REL

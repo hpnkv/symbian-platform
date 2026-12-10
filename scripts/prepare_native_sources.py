@@ -216,7 +216,10 @@ def main() -> None:
     for name in (
         "symbian-libcxx-lock-free.patch",
         "symbian-libcxx-chrono.patch",
+        "symbian-libcxx-filesystem.patch",
+        "symbian-libcxx-charconv.patch",
         "symbian-compiler-rt-armv5-softdouble.patch",
+        "symbian-compiler-rt-emutls.patch",
     ):
         patch = root / "research/llvm" / name
         applied = subprocess.run(

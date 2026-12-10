@@ -18,7 +18,7 @@ namespace {
 using internal::Put16;
 using internal::Put32;
 
-std::string Attributes(uint8_t cpu) {
+std::string Attributes(uint8_t cpu, uint8_t fp = 0) {
   std::string bytes(24, '\0');
   bytes[0] = 'A';
   Put32(bytes, 1, 23);
@@ -30,7 +30,7 @@ std::string Attributes(uint8_t cpu) {
   bytes[18] = 9;
   bytes[19] = 1;
   bytes[20] = 10;
-  bytes[21] = 0;
+  bytes[21] = static_cast<char>(fp);
   bytes[22] = 28;
   bytes[23] = 0;
   return bytes;
@@ -147,6 +147,37 @@ TEST(Eka1Test, ChecksPeOrdinalsAgainstContiguousTerminatedIat) {
   EXPECT_FALSE(e32::internal::DecodePeImports(section, code, 16, 0).ok());
 }
 
+TEST(E32VfpTest, RecordsVfpv2OnArmv6AndRejectsOtherFloatingPoint) {
+  const auto image = e32::ConvertPicExecutable(
+      WithAttributes(testing::Executable(), Attributes(6, 2)), 0xe0000808);
+  ASSERT_TRUE(image.ok()) << image.status();
+  EXPECT_EQ(internal::Read32(*image, 44), 0x12100028);  // KImageHWFloat_VFPv2.
+  const auto info = e32::InspectImage(*image);
+  ASSERT_TRUE(info.ok()) << info.status();
+  EXPECT_EQ(info->flags, 0x12100028);
+  EXPECT_FALSE(info->dll);
+
+  const auto soft = e32::ConvertPicExecutable(
+      WithAttributes(testing::Executable(), Attributes(6)), 0xe0000808);
+  ASSERT_TRUE(soft.ok()) << soft.status();
+  EXPECT_EQ(internal::Read32(*soft, 44), 0x12000028);
+
+  // ARMv5T has no VFP; VFPv3 is outside the ARM11 profile.
+  for (const auto& [cpu, fp] : {std::pair<uint8_t, uint8_t>{3, 2}, {6, 3}}) {
+    EXPECT_EQ(e32::ConvertPicExecutable(
+                  WithAttributes(testing::Executable(), Attributes(cpu, fp)),
+                  0xe0000808)
+                  .status()
+                  .code(),
+              absl::StatusCode::kUnimplemented)
+        << int{cpu} << " " << int{fp};
+  }
+  // Inspection accepts only the VFPv2 hardware floating-point type.
+  auto vfpv3 = *image;
+  Put32(vfpv3, 44, 0x12200028);
+  EXPECT_FALSE(e32::InspectImage(vfpv3).ok());
+}
+
 TEST(ArmAttributesTest, ReadsBothSupportedIsasAndKeepsMissingMetadataUnknown) {
   for (const uint8_t cpu : {uint8_t{3}, uint8_t{6}}) {
     const auto value = InspectArmAttributes(Attributes(cpu));
@@ -200,7 +231,7 @@ TEST(ArmAttributesTest,
     EXPECT_EQ(info->architecture, cpu == 6 ? "armv6" : "armv5t");
   }
   for (const auto& [offset, value] : std::vector<std::pair<size_t, uint8_t>>{
-           {17, 10}, {19, 2}, {21, 2}, {23, 1}}) {
+           {17, 10}, {19, 2}, {21, 3}, {23, 1}}) {
     auto attributes = Attributes(6);
     attributes[offset] = static_cast<char>(value);
     const auto image = e32::ConvertPicExecutable(

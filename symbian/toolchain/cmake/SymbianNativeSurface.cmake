@@ -1,32 +1,58 @@
 # Inventory-backed original public native APIs. No firmware implementations.
 include_guard(GLOBAL)
 
-# Opt in only the named sources to original leave/TRAP exception semantics.
-# This adds the C++ ABI/personality boundary; other target sources retain the
-# SDK default of disabled exceptions. Call after declaring the CMake target.
-function(symbian_enable_native_leaves target)
-  # The final executable's startup must initialize drtaeabi thread globals
-  # before a leave-enabled SDK archive can run.
-  target_compile_definitions(${target} PUBLIC SYMBIAN_NATIVE_LEAVES=1)
-  cmake_parse_arguments(PARSE_ARGV 1 LEAVES "" "" "SOURCES")
-  if(LEAVES_UNPARSED_ARGUMENTS OR NOT LEAVES_SOURCES)
-    message(FATAL_ERROR "symbian_enable_native_leaves needs SOURCES: select the native leave boundary explicitly")
+function(_symbian_enable_exception_abi target)
+  get_target_property(enabled ${target} SYMBIAN_EXCEPTION_ABI)
+  if(enabled)
+    return()
   endif()
-  foreach(source IN LISTS LEAVES_SOURCES)
-    set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_OPTIONS
-      -fexceptions -frtti)
-    set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
-      __SUPPORT_CPP_EXCEPTIONS__ __LEAVE_EQUALS_THROW__)
-  endforeach()
+  set_property(TARGET ${target} PROPERTY SYMBIAN_EXCEPTION_ABI TRUE)
+  # The final executable's startup must initialize drtaeabi thread globals
+  # before entering any exception-enabled code.
+  target_compile_definitions(${target} PUBLIC SYMBIAN_NATIVE_LEAVES=1)
   target_link_libraries(${target} PRIVATE Symbian::CxxAbi)
-  # A proxy carries ordinals, never the bytes of a firmware type-info object.
-  # Native leave sources live in static SDK archives. Their final E32 consumer
-  # must retain the personality and avoid COPY relocations for EH type info.
-  target_link_options(${target} INTERFACE "SHELL:-z nocopyreloc" "SHELL:-z notext"
+  # Retain the personality for both executables and consumers of static SDK
+  # archives. Firmware proxies do not contain the real RTTI objects.
+  target_link_options(${target} PUBLIC "SHELL:-z nocopyreloc" "SHELL:-z notext"
     "--undefined=symbian_native_leave_personalities")
   target_sources(${target} PRIVATE
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/native_leave_personality.S"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/native_leave_personality.cc")
+endfunction()
+
+# Enable RTTI consistently for application classes and their out-of-line
+# virtual methods. The firmware provides the ARM C++ RTTI ABI.
+function(symbian_enable_cpp_rtti target)
+  get_target_property(sources ${target} SOURCES)
+  set_property(SOURCE ${sources} APPEND PROPERTY COMPILE_OPTIONS
+    "$<$<COMPILE_LANGUAGE:CXX>:-frtti>")
+  target_link_libraries(${target} PRIVATE Symbian::CxxAbi)
+  target_link_options(${target} PRIVATE "SHELL:-z nocopyreloc" "SHELL:-z notext")
+endfunction()
+
+# Opt in only the sources that call Symbian leave/TRAP APIs.
+function(symbian_enable_native_leaves target)
+  cmake_parse_arguments(PARSE_ARGV 1 LEAVES "" "" "SOURCES")
+  if(LEAVES_UNPARSED_ARGUMENTS OR NOT LEAVES_SOURCES)
+    message(FATAL_ERROR "symbian_enable_native_leaves needs SOURCES: select the native leave boundary explicitly")
+  endif()
+  _symbian_enable_exception_abi(${target})
+  set_property(SOURCE ${LEAVES_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
+    -fexceptions -frtti)
+  set_property(SOURCE ${LEAVES_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS
+    __SUPPORT_CPP_EXCEPTIONS__ __LEAVE_EQUALS_THROW__)
+endfunction()
+
+# Opt in only the sources that throw, catch or unwind C++ exceptions.
+function(symbian_enable_cpp_exceptions target)
+  cmake_parse_arguments(PARSE_ARGV 1 EXCEPTIONS "" "" "SOURCES")
+  if(EXCEPTIONS_UNPARSED_ARGUMENTS OR NOT EXCEPTIONS_SOURCES)
+    message(FATAL_ERROR "symbian_enable_cpp_exceptions needs SOURCES: select the C++ exception boundary explicitly")
+  endif()
+  _symbian_enable_exception_abi(${target})
+  set_property(SOURCE ${EXCEPTIONS_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
+    -fexceptions -frtti)
+  target_link_libraries(${target} PRIVATE Symbian::Streams)
 endfunction()
 set(native_inventory "${SYMBIAN_SDK_PREFIX}/share/symbian/native/inventory.json")
 if(NOT EXISTS "${native_inventory}")
@@ -208,9 +234,16 @@ function(_symbian_validate_native target)
       endif()
     endforeach()
   endforeach()
+  # SYMBIAN_TARGET_FPU=vfpv2 code keeps the soft-float calling convention.
+  set(allowed_fpu "none")
+  set(rejected_float_abi "hard|softfp")
+  if(SYMBIAN_TARGET_FPU STREQUAL "vfpv2")
+    set(allowed_fpu "none|vfp|vfpv2")
+    set(rejected_float_abi "hard")
+  endif()
   string(REGEX MATCHALL "-mfpu[= ][A-Za-z0-9_.+-]+" fpu_flags "${options}")
   foreach(flag IN LISTS fpu_flags)
-    if(NOT flag MATCHES "-mfpu[= ]none$")
+    if(NOT flag MATCHES "-mfpu[= ](${allowed_fpu})$")
       message(FATAL_ERROR "${target}: native SDK requires software floating point; incompatible FPU flag ${flag}")
     endif()
   endforeach()
@@ -221,7 +254,7 @@ function(_symbian_validate_native target)
       message(FATAL_ERROR "${target}: native SDK architecture flag ${flag} conflicts with ${SYMBIAN_TARGET_ARCH}")
     endif()
   endforeach()
-  if("${options}" MATCHES "-mfloat-abi[= ](hard|softfp)|-mabi[= ](apcs-gnu|aapcs-vfp)|-fno-short-wchar|-mcpu[= ]")
+  if("${options}" MATCHES "-mfloat-abi[= ](${rejected_float_abi})|-mabi[= ](apcs-gnu|aapcs-vfp)|-fno-short-wchar|-mcpu[= ]")
     message(FATAL_ERROR "${target}: native SDK requires soft-float AAPCS, 16-bit wchar_t and the selected SDK architecture; incompatible flags: ${options}")
   endif()
 endfunction()

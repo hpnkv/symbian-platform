@@ -87,11 +87,18 @@ function(symbian_add_import_executable target)
   target_link_libraries(${target} PRIVATE ${SYMBIAN_IMPORT_PROXIES})
 endfunction()
 
+# ADOPT converts a target the project already created with add_executable.
 function(symbian_add_pic_executable target)
-  cmake_parse_arguments(PARSE_ARGV 1 PIC "" "STARTUP;LINKER_SCRIPT" "SOURCES")
+  cmake_parse_arguments(PARSE_ARGV 1 PIC "ADOPT" "STARTUP;LINKER_SCRIPT" "SOURCES")
   if(PIC_UNPARSED_ARGUMENTS OR PIC_KEYWORDS_MISSING_VALUES OR
-     NOT PIC_SOURCES)
+     (NOT PIC_SOURCES AND NOT PIC_ADOPT))
     message(FATAL_ERROR "symbian_add_pic_executable needs SOURCES")
+  endif()
+  if(PIC_ADOPT)
+    get_target_property(adopted_type ${target} TYPE)
+    if(NOT adopted_type STREQUAL "EXECUTABLE")
+      message(FATAL_ERROR "${target}: only an add_executable target can be adopted")
+    endif()
   endif()
   if(NOT CMAKE_SYSTEM_NAME STREQUAL "Generic" OR
      NOT (CMAKE_CXX_COMPILER_TARGET MATCHES "^arm(v5t|v6)-none-eabi$" OR
@@ -145,7 +152,11 @@ function(symbian_add_pic_executable target)
     _symbian_project_file(resolved "${source}")
     list(APPEND sources "${resolved}")
   endforeach()
-  add_executable(${target} "${startup}" ${sources})
+  if(PIC_ADOPT)
+    target_sources(${target} PRIVATE "${startup}" ${sources})
+  else()
+    add_executable(${target} "${startup}" ${sources})
+  endif()
   if(default_startup)
     target_sources(${target} PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/exe_startup.cc")
     if(TARGET Symbian::EUser)
@@ -413,7 +424,19 @@ function(_symbian_link_default_runtime target)
   list(LENGTH profiles count)
   if(count GREATER 1)
     message(FATAL_ERROR "Target ${target} links incompatible SDK runtimes: ${profiles}")
-  elseif(TARGET Symbian::Runtime)
+  endif()
+  get_target_property(failure_handler ${target} SYMBIAN_AUTO_FAILURE_HANDLER)
+  if(failure_handler)
+    _symbian_runtime_profiles(${failure_handler} "" handler_profiles)
+    if(NOT profiles OR profiles STREQUAL handler_profiles)
+      target_link_libraries(${target} PRIVATE ${failure_handler})
+      target_link_options(${target} PRIVATE
+        --undefined=symbian_sdk_failure_handler_link_anchor)
+      target_compile_definitions(${target} PRIVATE SYMBIAN_SDK_LOGGING_INITIALIZED=1)
+      set(profiles "${handler_profiles}")
+    endif()
+  endif()
+  if(TARGET Symbian::Runtime)
     # A static dependency can propagate LINK_ONLY runtime requirements. Each
     # target also needs that profile's headers and compiler ABI settings.
     set(runtime Symbian::Runtime)
@@ -454,13 +477,39 @@ function(_symbian_e32_converter output dependency)
   set(${dependency} "${converter_dependency}" PARENT_SCOPE)
 endfunction()
 
+# Enable Clang's emulated TLS for a standard Open C executable.
+function(symbian_enable_emulated_tls target)
+  get_target_property(layout ${target} SYMBIAN_IMAGE_LAYOUT)
+  if(NOT layout OR NOT TARGET Symbian::Streams)
+    message(FATAL_ERROR "${target}: emulated TLS requires an Open C Streams executable")
+  endif()
+  target_compile_options(${target} PRIVATE
+    "$<$<COMPILE_LANGUAGE:C,CXX>:-femulated-tls>")
+  target_compile_definitions(${target} PRIVATE SYMBIAN_EMULATED_TLS=1)
+  target_link_libraries(${target} PRIVATE Symbian::Streams)
+endfunction()
+
+# Set the virtual address reservation limit for an executable using mimalloc.
+function(symbian_set_mimalloc_address_budget target mib)
+  if(NOT mib MATCHES "^[1-9][0-9]*$" OR mib LESS 16 OR mib GREATER 1024)
+    message(FATAL_ERROR "${target}: mimalloc address budget must be 16..1024 MiB")
+  endif()
+  math(EXPR bytes "${mib} * 1048576")
+  set(source "${CMAKE_CURRENT_BINARY_DIR}/${target}_mimalloc_address_budget.cc")
+  file(GENERATE OUTPUT "${source}" CONTENT
+    "extern \"C\" unsigned int SymbianRuntimeMimallocAddressBudget() { return ${bytes}U; }\n")
+  target_sources(${target} PRIVATE "${source}")
+endfunction()
+
 # Public application publisher: convert the linked ELF to an E32 EXE.
 # UID3 is required. PROJECT_DLLS must be BUNDLE or RUNTIME when the linked
 # graph contains a CMake-built DLL; firmware imports are never payloads.
 # CAPABILITIES sets the E32 image mask. IMPORT_PROXIES is an advanced escape
 # hatch; ordinary Symbian:: targets propagate their frozen imports themselves.
+# HEAP_MIN, HEAP_MAX and STACK_SIZE take byte counts for an EKA2 EXE.
 function(symbian_publish_executable target)
-  cmake_parse_arguments(PARSE_ARGV 1 EXE "" "UID3;CAPABILITIES;PROJECT_DLLS" "IMPORT_PROXIES")
+  cmake_parse_arguments(PARSE_ARGV 1 EXE ""
+    "UID3;CAPABILITIES;PROJECT_DLLS;HEAP_MIN;HEAP_MAX;STACK_SIZE" "IMPORT_PROXIES")
   if(EXE_UNPARSED_ARGUMENTS OR EXE_KEYWORDS_MISSING_VALUES OR NOT EXE_UID3)
     message(FATAL_ERROR "symbian_publish_executable needs UID3")
   endif()
@@ -479,6 +528,9 @@ function(symbian_publish_executable target)
     SYMBIAN_CONVERTER "${converter}"
     SYMBIAN_CONVERTER_DEPENDENCY "${converter_dependency}"
     SYMBIAN_CAPABILITIES "${EXE_CAPABILITIES}"
+    SYMBIAN_HEAP_MIN "${EXE_HEAP_MIN}"
+    SYMBIAN_HEAP_MAX "${EXE_HEAP_MAX}"
+    SYMBIAN_STACK_SIZE "${EXE_STACK_SIZE}"
     SYMBIAN_EXTRA_PROXIES "${EXE_IMPORT_PROXIES};${SYMBIAN_IMPORT_PROXIES}")
   cmake_language(EVAL CODE
     "cmake_language(DEFER CALL _symbian_publish_executable ${target})")
@@ -505,6 +557,14 @@ function(_symbian_publish_executable target)
   if(capabilities)
     list(APPEND options --capabilities "${capabilities}")
   endif()
+  foreach(flag IN ITEMS heap-min heap-max stack-size)
+    string(REPLACE "-" "_" property "${flag}")
+    string(TOUPPER "${property}" property)
+    get_target_property(value ${target} SYMBIAN_${property})
+    if(NOT value STREQUAL "" AND NOT value STREQUAL "value-NOTFOUND")
+      list(APPEND options "--${flag}" "${value}")
+    endif()
+  endforeach()
   set(image "${CMAKE_CURRENT_BINARY_DIR}/e32/${target}.exe")
   add_custom_command(OUTPUT "${image}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/e32"
@@ -603,22 +663,27 @@ function(symbian_add_executable target)
   else()
     symbian_add_import_executable(${target} SOURCES ${ARGN})
   endif()
+  _symbian_finish_executable(${target})
+endfunction()
+
+# Convert an executable that a portable CMake project created with
+# add_executable, so its own build files need no Symbian-specific branch.
+function(symbian_adopt_executable target)
+  symbian_add_import_executable(${target} ADOPT)
+  _symbian_finish_executable(${target})
+endfunction()
+
+function(_symbian_finish_executable target)
   # E32 moves code and writable data independently. Abseil's rate-limited
   # logging counters (and other local statics) must use absolute data fixups.
   target_compile_options(${target} PRIVATE "SHELL:-fno-pic")
+  # The deferred runtime check sees the app's explicit libraries, which
+  # may use a different libc++ profile from the failure handler.
   if(TARGET Symbian::FailureHandler AND EXISTS
      "${SYMBIAN_SDK_PREFIX}/lib/${SYMBIAN_TARGET_ARCH}/libsymbian_api_failure_handler.a")
-    target_link_libraries(${target} PRIVATE Symbian::FailureHandler)
-    target_link_options(${target} PRIVATE
-      --undefined=symbian_sdk_failure_handler_link_anchor)
-    target_compile_definitions(${target} PRIVATE
-      SYMBIAN_SDK_LOGGING_INITIALIZED=1)
+    set_property(TARGET ${target} PROPERTY SYMBIAN_AUTO_FAILURE_HANDLER Symbian::FailureHandler)
   elseif(TARGET symbian_api_failure_handler)
-    target_link_libraries(${target} PRIVATE symbian_api_failure_handler)
-    target_link_options(${target} PRIVATE
-      --undefined=symbian_sdk_failure_handler_link_anchor)
-    target_compile_definitions(${target} PRIVATE
-      SYMBIAN_SDK_LOGGING_INITIALIZED=1)
+    set_property(TARGET ${target} PROPERTY SYMBIAN_AUTO_FAILURE_HANDLER symbian_api_failure_handler)
   endif()
   # Wait for sibling/subdirectory DLL publishers to finish declaring images.
   cmake_language(EVAL CODE

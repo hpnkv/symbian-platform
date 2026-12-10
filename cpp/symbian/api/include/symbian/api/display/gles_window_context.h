@@ -44,6 +44,11 @@ class GlesWindowContext final {
   static absl::StatusOr<GlesWindowContext> Create(
       WindowSurface* absl_nonnull window, int major_version,
       GlesContextFormat format = {});
+  // Adopt an EGL drawable for an application-owned ScreenPlay RWindow.
+  // The window must outlive this context.
+  static absl::StatusOr<GlesWindowContext> CreateForNativeWindow(
+      void* absl_nonnull native_window, int major_version,
+      GlesContextFormat format = {}, int alpha_bits = 0);
   static absl::StatusOr<std::unique_ptr<GlesWindowContext>> CreateUnique(
       WindowSurface* absl_nonnull window, int major_version,
       GlesContextFormat format = {});
@@ -73,8 +78,8 @@ class GlesWindowContext final {
 
  private:
   GlesWindowContext();
-  absl::Status Open(WindowSurface* absl_nonnull window, int major_version,
-                    GlesContextFormat format);
+  absl::Status Open(void* absl_nonnull native_window, int major_version,
+                    GlesContextFormat format, int alpha_bits);
   struct Impl;
   Impl* absl_nullable impl_ = nullptr;
 };

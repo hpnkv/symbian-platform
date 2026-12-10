@@ -1,0 +1,113 @@
+diff --git a/compiler-rt/lib/builtins/emutls.c b/compiler-rt/lib/builtins/emutls.c
+index a8a5d7c0..0b5e7bb3 100644
+--- a/compiler-rt/lib/builtins/emutls.c
++++ b/compiler-rt/lib/builtins/emutls.c
+@@ -33,7 +33,18 @@
+ #pragma warning(disable : 4200)
+ #endif
+
++#ifdef __SYMBIAN32__
++typedef struct emutls_destructor {
++  void (*call)(void *);
++  void *object;
++  struct emutls_destructor *next;
++} emutls_destructor;
++#endif
++
+ typedef struct emutls_address_array {
++#ifdef __SYMBIAN32__
++  emutls_destructor *destructors;
++#endif
+   uintptr_t skip_destructor_rounds;
+   uintptr_t size; // number of elements in the 'data' array
+   void *data[];
+@@ -92,7 +103,12 @@ static __inline void emutls_memalign_free(void *base) {
+ }
+
+ static __inline void emutls_setspecific(emutls_address_array *value) {
++#ifdef __SYMBIAN32__
++  if (pthread_setspecific(emutls_pthread_key, value) != 0)
++    abort();
++#else
+   pthread_setspecific(emutls_pthread_key, (void *)value);
++#endif
+ }
+
+ static __inline emutls_address_array *emutls_getspecific(void) {
+@@ -101,6 +117,21 @@ static __inline emutls_address_array *emutls_getspecific(void) {
+
+ static void emutls_key_destructor(void *ptr) {
+   emutls_address_array *array = (emutls_address_array *)ptr;
++#ifdef __SYMBIAN32__
++  // pthread clears the key before its destructor. Restore it while C++
++  // destructors run so their accesses find the original TLS objects.
++  emutls_setspecific(array);
++  while (array->destructors) {
++    emutls_destructor *entry = array->destructors;
++    array->destructors = entry->next;
++    entry->call(entry->object);
++    free(entry);
++    // A destructor can access new TLS objects and grow the array.
++    array = emutls_getspecific();
++  }
++  emutls_setspecific(NULL);
++  ptr = array;
++#endif
+   if (array->skip_destructor_rounds > 0) {
+     // emutls is deallocated using a pthread key destructor. These
+     // destructors are called in several rounds to accommodate destructor
+@@ -126,7 +157,12 @@ static __inline void emutls_init(void) {
+
+ static __inline void emutls_init_once(void) {
+   static pthread_once_t once = PTHREAD_ONCE_INIT;
++#ifdef __SYMBIAN32__
++  if (pthread_once(&once, emutls_init) != 0)
++    abort();
++#else
+   pthread_once(&once, emutls_init);
++#endif
+ }
+
+ static __inline void emutls_lock(void) { pthread_mutex_lock(&emutls_mutex); }
+@@ -364,6 +400,9 @@ emutls_get_address_array(uintptr_t index) {
+     if (array) {
+       memset(array->data, 0, new_size * sizeof(void *));
+       array->skip_destructor_rounds = EMUTLS_SKIP_DESTRUCTOR_ROUNDS;
++#ifdef __SYMBIAN32__
++      array->destructors = NULL;
++#endif
+     }
+     emutls_check_array_set_size(array, new_size);
+   } else if (index > array->size) {
+@@ -401,6 +440,31 @@ void *__emutls_get_address(__emutls_control *control) {
+   return array->data[index];
+ }
+
++#ifdef __SYMBIAN32__
++// The SDK supports emulated TLS in an EXE. No unloadable DSO owns an entry.
++int __cxa_thread_atexit(void (*call)(void *), void *object, void *dso) {
++  (void)dso;
++  emutls_destructor *entry = malloc(sizeof(*entry));
++  if (!entry)
++    abort();
++  emutls_init_once();
++  emutls_address_array *array = emutls_get_address_array(1);
++  entry->call = call;
++  entry->object = object;
++  entry->next = array->destructors;
++  array->destructors = entry;
++  return 0;
++}
++
++// The EXE's initial thread returns directly to the SDK startup, not pthread.
++void SymbianRuntimeFinishEmulatedTls(void) {
++  emutls_init_once();
++  emutls_address_array *array = emutls_getspecific();
++  if (array)
++    emutls_key_destructor(array);
++}
++#endif
++
+ #ifdef __BIONIC__
+ // Called by Bionic on dlclose to delete the emutls pthread key.
+ __attribute__((visibility("hidden"))) void __emutls_unregister_key(void) {

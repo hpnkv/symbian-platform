@@ -220,7 +220,9 @@ if(SYMBIAN_TARGET_ARCH STREQUAL "armv5t" AND
   foreach(property IN ITEMS INTERFACE_INCLUDE_DIRECTORIES
       INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
     get_target_property(value SymbianStreams ${property})
-    if(property STREQUAL "INTERFACE_COMPILE_DEFINITIONS")
+    if(property STREQUAL "INTERFACE_INCLUDE_DIRECTORIES")
+      list(TRANSFORM value REPLACE "/stream-config$" "/legacy-config")
+    elseif(property STREQUAL "INTERFACE_COMPILE_DEFINITIONS")
       list(REMOVE_ITEM value SYMBIAN_RUNTIME_MIMALLOC=1)
       list(APPEND value SYMBIAN_RUNTIME_LEGACY_EUSER=1)
     endif()

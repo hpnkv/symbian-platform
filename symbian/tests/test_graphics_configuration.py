@@ -232,3 +232,34 @@ def test_subdirectory_graphics_links_are_validated_at_root(configure):
     )
     assert result.returncode != 0
     assert "incompatible ABI flags" in result.stderr
+
+
+def test_vfpv2_profile_accepts_softfp_vfp_flags(configure):
+    run, _ = configure
+    result = run(
+        "target_link_libraries(app PRIVATE Symbian::GLES2)",
+        extra="set(SYMBIAN_TARGET_FPU vfpv2)\n"
+        'set(CMAKE_CXX_FLAGS "-mfpu=vfpv2 -mfloat-abi=softfp")\n'
+        "target_compile_options(app PRIVATE -mfpu=none)",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "flags, diagnostic",
+    [
+        ("-mfloat-abi=hard", "ABI flags"),
+        ("-mabi=aapcs-vfp", "ABI flags"),
+        ("-mfpu=neon", "FPU flag"),
+    ],
+)
+def test_vfpv2_profile_keeps_soft_float_calling_convention(
+    configure, flags, diagnostic
+):
+    run, _ = configure
+    result = run(
+        "target_link_libraries(app PRIVATE Symbian::GLES2)",
+        extra=f"set(SYMBIAN_TARGET_FPU vfpv2)\ntarget_compile_options(app PRIVATE {flags})",
+    )
+    assert result.returncode != 0
+    assert diagnostic in result.stderr

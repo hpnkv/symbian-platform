@@ -59,6 +59,10 @@ void SymbianRuntimeMimallocFree(void* absl_nullable pointer) {
   mi_free(pointer);
 }
 
+bool SymbianRuntimeMimallocOwns(const void* absl_nonnull pointer) {
+  return mi_is_in_heap_region(pointer);
+}
+
 void SymbianRuntimeMimallocCollect(void) {
   mi_collect(true);
 }

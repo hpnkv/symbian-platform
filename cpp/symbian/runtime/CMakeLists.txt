@@ -54,6 +54,9 @@ if(SYMBIAN_RUNTIME_LOCALE_STREAM)
   # Keep one consistent configured libc++ surface for that archive and its
   # consumers; guest wchar_t is the original 16-bit platform ABI.
   set(_LIBCPP_HAS_WIDE_CHARACTERS 1)
+  if(NOT SYMBIAN_RUNTIME_NATIVE_PTHREAD)
+    set(_LIBCPP_HAS_FILESYSTEM 1)
+  endif()
 endif()
 set(_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS ON)
 set(_LIBCPP_PSTL_BACKEND_SERIAL ON)
@@ -288,14 +291,58 @@ if(SYMBIAN_RUNTIME_LOCALE_STREAM)
     "${SYMBIAN_LIBCXX_SOURCE}/../libcxxabi/src/stdlib_exception.cpp"
     "${SYMBIAN_LIBCXX_SOURCE}/src/ios.instantiations.cpp"
     "${SYMBIAN_LIBCXX_SOURCE}/src/call_once.cpp"
-    "${SYMBIAN_LIBCXX_SOURCE}/src/stdexcept.cpp")
+    "${SYMBIAN_LIBCXX_SOURCE}/src/stdexcept.cpp"
+    "${SYMBIAN_LIBCXX_SOURCE}/src/variant.cpp")
   target_sources(symbian_guest_runtime PRIVATE ${stream_sources}
     locale_c.cc exception_count.cc)
   set_source_files_properties(${stream_sources}
     PROPERTIES COMPILE_DEFINITIONS _LIBCPP_BUILDING_LIBRARY
                COMPILE_OPTIONS -fno-pic)
+  # These translation units own the key functions for standard exception
+  # classes. Native-leave clients can throw derived types and require their
+  # RTTI even though the rest of the guest runtime uses -fno-rtti.
+  set_property(SOURCE
+    "${SYMBIAN_LIBCXX_SOURCE}/../libcxxabi/src/stdlib_exception.cpp"
+    "${SYMBIAN_LIBCXX_SOURCE}/src/stdexcept.cpp"
+    "${SYMBIAN_LIBCXX_SOURCE}/src/variant.cpp"
+    APPEND PROPERTY COMPILE_OPTIONS -frtti)
   target_compile_definitions(symbian_guest_runtime PUBLIC
     _LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE)
+endif()
+if(_LIBCPP_HAS_FILESYSTEM)
+  # RTTI-enabled clients can derive from libc++'s shared-pointer control block.
+  set_property(SOURCE "${SYMBIAN_LIBCXX_SOURCE}/src/memory.cpp"
+    APPEND PROPERTY COMPILE_OPTIONS -frtti -fno-pic)
+  target_sources(symbian_guest_runtime PRIVATE "${builtins}/emutls.c")
+  set_source_files_properties("${builtins}/emutls.c" PROPERTIES
+    COMPILE_OPTIONS "-fdeclspec;-fno-pic;-Wno-ignored-attributes"
+    COMPILE_DEFINITIONS "__SOFTFP=")
+  # File-stream template instantiations are built by ios.instantiations.cpp
+  # above when the Streams configuration enables filesystem support.
+  set(filesystem_sources
+    filesystem.cc
+    "${SYMBIAN_LIBCXX_SOURCE}/src/filesystem/path.cpp"
+    "${SYMBIAN_LIBCXX_SOURCE}/src/filesystem/filesystem_clock.cpp"
+    "${SYMBIAN_LIBCXX_SOURCE}/src/filesystem/filesystem_error.cpp"
+    "${SYMBIAN_LIBCXX_SOURCE}/src/filesystem/directory_iterator.cpp")
+  target_sources(symbian_guest_runtime PRIVATE ${filesystem_sources})
+  target_include_directories(symbian_guest_runtime PRIVATE
+    "${SYMBIAN_LIBCXX_SOURCE}/src/filesystem")
+  set_source_files_properties(${filesystem_sources}
+    PROPERTIES COMPILE_DEFINITIONS _LIBCPP_BUILDING_LIBRARY
+               COMPILE_OPTIONS "-std=c++23;-fno-pic")
+endif()
+if(_LIBCPP_HAS_FILESYSTEM)
+  set(charconv_sources
+    "${SYMBIAN_LIBCXX_SOURCE}/src/charconv.cpp"
+    "${SYMBIAN_LIBCXX_SOURCE}/src/ryu/f2s.cpp"
+    "${SYMBIAN_LIBCXX_SOURCE}/src/ryu/d2s.cpp"
+    "${SYMBIAN_LIBCXX_SOURCE}/src/ryu/d2fixed.cpp")
+  target_sources(symbian_guest_runtime PRIVATE ${charconv_sources})
+  set_source_files_properties(${charconv_sources} PROPERTIES
+    INCLUDE_DIRECTORIES "${SYMBIAN_LIBCXX_SOURCE}/src"
+    COMPILE_DEFINITIONS _LIBCPP_BUILDING_LIBRARY
+    COMPILE_OPTIONS "-std=c++23;-fno-pic")
 endif()
 set_source_files_properties(
   "${SYMBIAN_LIBCXX_SOURCE}/src/string.cpp"

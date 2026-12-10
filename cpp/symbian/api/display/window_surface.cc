@@ -125,6 +125,106 @@ struct DisplayChannelInfo {
 // Original dispchannel.h version 1.0 places the refresh rate at byte 4.
 static_assert(sizeof(DisplayChannelInfo) == 104);
 
+// Newer ws32 exports RWsSession::IndicateAppOrientation. A static import
+// would stop the executable from loading on firmware without it.
+int IndicateOrientation(RWsSession* absl_nonnull session,
+                        TRenderOrientation orientation) {
+  RLibrary library;
+  _LIT(KWindowServer, "ws32.dll");
+  if (const int result = library.Load(KWindowServer); result != KErrNone) {
+    return result;
+  }
+  // Frozen ws32 ABI: RWsSession::IndicateAppOrientation(TRenderOrientation).
+  constexpr TInt kIndicateOrientationOrdinal = 661;
+  const TLibraryFunction procedure = library.Lookup(kIndicateOrientationOrdinal);
+  if (procedure != nullptr) {
+    using Call = void(RWsSession* absl_nonnull, TRenderOrientation);
+    reinterpret_cast<Call*>(procedure)(session, orientation);
+  }
+  library.Close();
+  return procedure == nullptr ? KErrNotSupported : KErrNone;
+}
+
+TRenderOrientation RenderOrientation(CFbsBitGc::TGraphicsOrientation rotation) {
+  switch (rotation) {
+    case CFbsBitGc::EGraphicsOrientationRotated90:
+      return EDisplayOrientation90CW;
+    case CFbsBitGc::EGraphicsOrientationRotated180:
+      return EDisplayOrientation180;
+    case CFbsBitGc::EGraphicsOrientationRotated270:
+      return EDisplayOrientation270CW;
+    default:
+      return EDisplayOrientationNormal;
+  }
+}
+
+// The Avkon client passes the application service UID in the session version.
+// This matches RAknUiServer::SetSgcParams for a fullscreen landscape group,
+// which a bare Window Server client cannot otherwise request.
+class AvkonLayoutSession final : public RSessionBase {
+ public:
+  int RequestLandscape(int window_group, int screen_mode) {
+    _LIT(KAvkonServer, "101fdfae_10207218_AppServer");
+    if (const TInt result =
+            CreateSession(KAvkonServer, TVersion(0x19, 0x72, 0x1020));
+        result != KErrNone) {
+      return result;
+    }
+    // AknCapServerDefs.h defines the operation and package. The three
+    // CAknSgcClient flags select fullscreen, explicit orientation, landscape.
+    constexpr TInt kSetSgcParams = 59;
+    constexpr TUint32 kFullscreenLandscape = (1U << 0) | (1U << 2) | (1U << 3);
+    struct SgcParams {
+      TInt window_group;
+      TUint32 app_flags;
+      TInt status_pane_layout;
+      TInt status_pane_flags;
+      TInt screen_mode;
+    };
+    const TPckgBuf<SgcParams> parameters(
+        SgcParams{window_group, kFullscreenLandscape, 0, 0, screen_mode});
+    const TInt result = SendReceive(kSetSgcParams, TIpcArgs(&parameters));
+    Close();
+    return result;
+  }
+};
+
+// Choose the current mode if it is already landscape, otherwise the largest
+// landscape mode the screen advertises.
+void FindLandscapeMode(CWsScreenDevice* absl_nonnull screen,
+                       int* absl_nonnull mode,
+                       TRenderOrientation* absl_nonnull orientation) {
+  *mode = -1;
+  *orientation = EDisplayOrientation90CW;
+  TPixelsAndRotation current;
+  screen->GetDefaultScreenSizeAndRotation(current);
+  if (current.iPixelSize.iWidth > current.iPixelSize.iHeight) {
+    *mode = screen->CurrentScreenMode();
+    *orientation = RenderOrientation(current.iRotation);
+    return;
+  }
+  RArray<TInt> modes;
+  if (screen->GetScreenSizeModeList(&modes) < 0) {
+    modes.Close();
+    return;
+  }
+  TInt64 largest_area = 0;
+  for (TInt index = 0; index < modes.Count(); ++index) {
+    TPixelsAndRotation geometry;
+    screen->GetScreenModeSizeAndRotation(modes[index], geometry);
+    const TInt64 area =
+        static_cast<TInt64>(geometry.iPixelSize.iWidth) *
+        geometry.iPixelSize.iHeight;
+    if (geometry.iPixelSize.iWidth > geometry.iPixelSize.iHeight &&
+        area > largest_area) {
+      largest_area = area;
+      *mode = modes[index];
+      *orientation = RenderOrientation(geometry.iRotation);
+    }
+  }
+  modes.Close();
+}
+
 class DisplayRefreshChannel final : public RBusLogicalChannel {
  public:
   int Open() {
@@ -170,6 +270,7 @@ struct WindowSurface::Impl {
   bool requests_open = false;
   bool frame_chunk_open = false;
   bool measure_frames = false;
+  bool characters = false;
   int screen_mode = -1;
   DisplayRotation rotation = DisplayRotation::k0;
   unsigned int geometry_poll_count = 0;
@@ -593,6 +694,11 @@ absl::Status WindowSurface::Open(std::string_view task_caption,
     return NativeError(result, "window");
   }
   impl_->window_open = true;
+  impl_->characters = options.characters;
+  if (options.multi_touch) {
+    // Must precede activation; contacts then arrive as advanced pointers.
+    impl_->window->EnableAdvancedPointers();
+  }
   if (options.fixed_egl_orientation) {
     ABSL_RETURN_IF_ERROR(NativeError(impl_->window->FixNativeOrientation(),
                                      "fixed EGL orientation"));
@@ -604,6 +710,19 @@ absl::Status WindowSurface::Open(std::string_view task_caption,
   impl_->window->SetExtent(TPoint(0, 0), native);
   impl_->window->SetVisible(ETrue);
   impl_->window->Activate();
+  if (options.prefer_landscape) {
+    int landscape_mode = -1;
+    TRenderOrientation orientation = EDisplayOrientation90CW;
+    FindLandscapeMode(impl_->screen, &landscape_mode, &orientation);
+    // Only the system may change the global screen mode. Keep the app mode in
+    // step with it and ask Avkon to switch this window group to landscape.
+    impl_->screen->SetAppScreenMode(impl_->screen->CurrentScreenMode());
+    IndicateOrientation(&impl_->session, orientation);
+    impl_->session.Flush();
+    AvkonLayoutSession avkon;
+    avkon.RequestLandscape(impl_->group->Identifier(), landscape_mode);
+    impl_->RefreshDisplayGeometry();
+  }
   impl_->session.EventReady(&impl_->event);
   impl_->session.RedrawReady(&impl_->redraw);
   impl_->requests_open = true;
@@ -617,7 +736,7 @@ absl::Status WindowSurface::SetAutomaticOrientation(bool enabled) {
   if (impl_ == nullptr || !impl_->session_open) {
     return absl::FailedPreconditionError("window is closed");
   }
-  impl_->session.IndicateAppOrientation(enabled ? EDisplayOrientationAuto
+  IndicateOrientation(&impl_->session, enabled ? EDisplayOrientationAuto
                                                 : EDisplayOrientationNormal);
   if (impl_->screen != nullptr) {
     impl_->RefreshDisplayGeometry();
@@ -798,20 +917,41 @@ absl::StatusOr<std::optional<WindowInput>> WindowSurface::PollInput() {
     TWsEvent event;
     impl_->session.GetEvent(event);
     if (event.Handle() == 2 && event.Type() == EEventPointer) {
-      const TPointerEvent* absl_nonnull pointer = event.Pointer();
+      const TAdvancedPointerEvent* absl_nonnull pointer = event.Pointer();
       WindowInputKind kind = WindowInputKind::kPointerMove;
       if (pointer->iType == TPointerEvent::EButton1Down) {
         kind = WindowInputKind::kPointerDown;
       } else if (pointer->iType == TPointerEvent::EButton1Up) {
         kind = WindowInputKind::kPointerUp;
       }
-      input = WindowInput{
-          .kind = kind, .x = pointer->iPosition.iX, .y = pointer->iPosition.iY};
+      if (kind != WindowInputKind::kPointerMove ||
+          pointer->iType == TPointerEvent::EDrag ||
+          pointer->iType == TPointerEvent::EMove) {
+        input = WindowInput{
+            .kind = kind,
+            .x = pointer->iPosition.iX,
+            .y = pointer->iPosition.iY,
+            .pointer = pointer->IsAdvancedPointerEvent()
+                           ? static_cast<int>(pointer->PointerNumber())
+                           : 0,
+        };
+      }
     } else if (event.Type() == EEventKeyDown || event.Type() == EEventKeyUp) {
+      const TKeyEvent* absl_nonnull key = event.Key();
       input = WindowInput{
           .kind = event.Type() == EEventKeyDown ? WindowInputKind::kKeyDown
                                                 : WindowInputKind::kKeyUp,
-          .key = KeyFromScanCode(static_cast<int>(event.Key()->iScanCode)),
+          .key = KeyFromScanCode(static_cast<int>(key->iScanCode)),
+          .scan_code = static_cast<int>(key->iScanCode),
+          .repeats = static_cast<int>(key->iRepeats),
+      };
+    } else if (event.Type() == EEventKey && impl_->characters) {
+      const TKeyEvent* absl_nonnull key = event.Key();
+      input = WindowInput{
+          .kind = WindowInputKind::kCharacter,
+          .scan_code = static_cast<int>(key->iScanCode),
+          .character = static_cast<std::uint32_t>(key->iCode),
+          .repeats = static_cast<int>(key->iRepeats),
       };
     } else if (event.Type() == kHardwareLayoutSwitchEvent) {
       impl_->RefreshDisplayGeometry();

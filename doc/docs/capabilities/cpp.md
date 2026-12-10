@@ -26,9 +26,9 @@ manage compiler relocation workarounds to write an application. Those belong to
 the SDK. This guide covers decisions the application still has to make.
 
 Choose facilities from the [runtime profiles](runtime.md) and
-[concurrency APIs](concurrency.md). Guest JSON, general C++ TLS, thread-safe
-local statics and thrown C++ exceptions are unsupported. A host library's
-availability does not make it available in the guest.
+[concurrency APIs](concurrency.md). Guest JSON, general C++ TLS, and
+thread-safe local statics are unsupported. A host library's availability does
+not make it available in the guest.
 
 ## Keep application logic away from the platform ABI
 
@@ -132,11 +132,13 @@ Symbian leave handling. The preserved [cleanup and trap interfaces](https://gith
 must be respected by the adapter.
 
 The SDK's host native libraries disable C++ exceptions and return
-Status/StatusOr. Guest applications currently compile with exceptions off by
-default. A guest exception profile is not available.
-Imported typeinfo and general throw/catch unwinding are unsupported. A Symbian
-leave remains a separate contract; use an adapter that traps and translates
-it. Calling an `L` function without its required leave handling is unsafe.
+Status/StatusOr. Guest applications compile with exceptions off by default.
+For C++ exception boundaries within an EKA2 application image, opt selected
+sources into exceptions with
+[`symbian_enable_cpp_exceptions`](../reference/cmake-api.md#c-exceptions).
+The Streams runtime supplies RTTI for its standard exception classes.
+Propagation across DLLs, threads, or fibers is outside this profile.
+Use a native leave adapter for Symbian `L` functions.
 
 Allocation policy also matters. The initial guest libc++ profile makes ordinary
 new terminate the guest with KErrNoMemory; nothrow allocation returns nullptr.

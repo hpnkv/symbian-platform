@@ -32,6 +32,11 @@ using analysis::internal::Within;
 
 constexpr uint32_t kHeaderSize = 156;
 constexpr uint32_t kFlags = 0x12000028;  // V header, ELF imports, EABI, EKA2.
+// f32image.h KImageHWFloatMask and KImageHWFloat_VFPv2.
+constexpr uint32_t kHardwareFloatMask = 0x00f00000;
+constexpr uint32_t kHardwareFloatVfpv2 = 0x00100000;
+// Tag_FP_arch value for VFPv2.
+constexpr uint32_t kElfFpArchVfpv2 = 2;
 constexpr uint32_t kCrcInitializer = 0xc90fdaa2;
 constexpr uint32_t kMaxImageSize = 0x0fffffff;
 constexpr uint32_t kSupportedCapabilities =
@@ -551,11 +556,14 @@ absl::StatusOr<Segment> ExtractCode(
   }
   if ((header.arm.cpu_arch && header.arm.cpu_arch != 3 &&
        header.arm.cpu_arch != 6) ||
-      header.arm.thumb_isa > 1 || header.arm.fp_arch || header.arm.simd_arch ||
-      header.arm.vfp_args) {
+      header.arm.thumb_isa > 1 || header.arm.simd_arch ||
+      header.arm.vfp_args ||
+      (header.arm.fp_arch &&
+       (header.arm.fp_arch != kElfFpArchVfpv2 || header.arm.cpu_arch != 6))) {
     return absl::UnimplementedError(
-        "SDK supports ARMv5T/ARMv6, Thumb-1, soft-float only; rebuild with "
-        "SYMBIAN_TARGET_ARCH=armv6 or armv5t and -mfloat-abi=soft");
+        "SDK supports ARMv5T/ARMv6, Thumb-1 and the soft-float calling "
+        "convention, with VFPv2 instructions on ARMv6 only; rebuild with "
+        "SYMBIAN_TARGET_ARCH=armv6 or armv5t and SYMBIAN_TARGET_FPU");
   }
   Segment code;
   bool found = false;
@@ -778,9 +786,15 @@ absl::Status CheckEntry(std::string_view code, uint32_t entry) {
   return absl::OkStatus();
 }
 
+bool ValidProcessMemory(ProcessMemory memory) {
+  return memory.heap_min <= memory.heap_max && memory.heap_max > 0 &&
+         memory.heap_max <= INT32_MAX && memory.stack_size > 0 &&
+         memory.stack_size <= INT32_MAX;
+}
+
 absl::StatusOr<std::string> ConvertExecutable(
     std::string_view elf, uint32_t uid3, uint32_t capabilities,
-    const std::vector<std::string>* absl_nullable proxies,
+    ProcessMemory memory, const std::vector<std::string>* absl_nullable proxies,
     const std::string_view* absl_nullable definition = nullptr) {
   if (elf.size() > 64 * 1024 * 1024) {
     return absl::ResourceExhaustedError("ELF exceeds 64 MiB");
@@ -790,6 +804,9 @@ absl::StatusOr<std::string> ConvertExecutable(
   }
   if ((capabilities & ~kSupportedCapabilities) != 0) {
     return absl::UnimplementedError("Unsupported E32 capability");
+  }
+  if (!ValidProcessMemory(memory)) {
+    return absl::InvalidArgumentError("Invalid E32 heap or stack size");
   }
   ABSL_ASSIGN_OR_RETURN(const auto header, analysis::InspectElf32(elf));
   ResolvedImports imports;
@@ -841,14 +858,18 @@ absl::StatusOr<std::string> ConvertExecutable(
   Put32(bytes, 16, 0x434f5045);  // EPOC
   Put32(bytes, 24, 0x00010000);  // Module version 1.0.
   bytes[33] = 1;                 // Converter version 0.1.0.
-  Put32(bytes, 44, kFlags | (definition == nullptr ? 0 : 1));
+  // The kernel enables VFP for a thread at its first VFP instruction; the
+  // flag records the requirement, as elf2e32 --fpu=vfpv2 does.
+  Put32(bytes, 44,
+        kFlags | (definition == nullptr ? 0 : 1) |
+            (header.arm.fp_arch == kElfFpArchVfpv2 ? kHardwareFloatVfpv2 : 0));
   Put32(bytes, 48, code_size);
   Put32(bytes, 52, data.file.size);
   Put32(bytes, 68, data.bss_size);
   Put32(bytes, 80, data.file.address);
-  Put32(bytes, 56, 0x1000);
-  Put32(bytes, 60, 0x100000);
-  Put32(bytes, 64, 0x10000);
+  Put32(bytes, 56, memory.heap_min);
+  Put32(bytes, 60, memory.heap_max);
+  Put32(bytes, 64, memory.stack_size);
   Put32(bytes, 72, entry);
   Put32(bytes, 76, segment->address);
   Put32(bytes, 96, code_size);
@@ -995,8 +1016,9 @@ absl::StatusOr<ImageInfo> InspectEka1Image(std::string_view bytes) {
 
 absl::StatusOr<std::string> ConvertPicExecutable(std::string_view elf,
                                                  uint32_t uid3,
-                                                 uint32_t capabilities) {
-  return ConvertExecutable(elf, uid3, capabilities, nullptr);
+                                                 uint32_t capabilities,
+                                                 ProcessMemory memory) {
+  return ConvertExecutable(elf, uid3, capabilities, memory, nullptr);
 }
 
 absl::StatusOr<std::string> ConvertEka1Executable(
@@ -1096,15 +1118,15 @@ absl::StatusOr<std::string> ConvertEka1Executable(
 
 absl::StatusOr<std::string> ConvertImportedExecutable(
     std::string_view elf, const std::vector<std::string>& proxies,
-    uint32_t uid3, uint32_t capabilities) {
-  return ConvertExecutable(elf, uid3, capabilities, &proxies);
+    uint32_t uid3, uint32_t capabilities, ProcessMemory memory) {
+  return ConvertExecutable(elf, uid3, capabilities, memory, &proxies);
 }
 
 absl::StatusOr<std::string> ConvertDll(std::string_view elf,
                                        std::string_view definition,
                                        const std::vector<std::string>& proxies,
                                        uint32_t uid3, uint32_t capabilities) {
-  return ConvertExecutable(elf, uid3, capabilities,
+  return ConvertExecutable(elf, uid3, capabilities, {},
                            proxies.empty() ? nullptr : &proxies, &definition);
 }
 
@@ -1118,11 +1140,15 @@ absl::StatusOr<ImageInfo> InspectImage(std::string_view bytes) {
     return absl::DataLossError("Missing/truncated E32 V header");
   }
   const uint32_t flags = Read32(bytes, 44);
-  const bool dll = flags == (kFlags | 1);
+  const uint32_t hardware_float = flags & kHardwareFloatMask;
+  const uint32_t profile = flags & ~kHardwareFloatMask;
+  const bool dll = profile == (kFlags | 1);
   const uint32_t header_size = Read32(bytes, 100);
   const uint16_t description_size = Read16(bytes, 152);
   const uint8_t description_type = static_cast<uint8_t>(bytes[154]);
-  if ((!dll && flags != kFlags) || Read32(bytes, 28) != 0 ||
+  if ((!dll && profile != kFlags) ||
+      (hardware_float != 0 && hardware_float != kHardwareFloatVfpv2) ||
+      Read32(bytes, 28) != 0 ||
       (Read16(bytes, 122) != 0x2001 && Read16(bytes, 122) != 0x2002) ||
       description_type > 1 ||
       (!dll && (description_size != 0 || description_type != 0))) {
@@ -1192,12 +1218,19 @@ absl::StatusOr<ImageInfo> InspectImage(std::string_view bytes) {
     return absl::DataLossError("Invalid bounded E32 data/BSS layout");
   }
 
+  const ProcessMemory memory{
+      .heap_min = Read32(bytes, 56),
+      .heap_max = Read32(bytes, 60),
+      .stack_size = Read32(bytes, 64),
+  };
   if (!Within(bytes.size(), header_size, size) || Read32(bytes, 96) != size ||
       Read32(bytes, 124) != bytes.size() - header_size || base % 4 ||
       size > UINT32_MAX - base || uid3 < 0xe0000000 || uid3 > 0xefffffff ||
       Read32(bytes, 128) != uid3 || Read32(bytes, 24) != 0x00010000 ||
-      Read32(bytes, 56) != 0x1000 || Read32(bytes, 60) != 0x100000 ||
-      Read32(bytes, 64) != 0x10000) {
+      !ValidProcessMemory(memory) ||
+      (dll && (memory.heap_min != ProcessMemory{}.heap_min ||
+               memory.heap_max != ProcessMemory{}.heap_max ||
+               memory.stack_size != ProcessMemory{}.stack_size))) {
     return absl::DataLossError("Invalid experimental E32 layout/identity");
   }
   std::vector<ExportSlot> exports;
@@ -1350,6 +1383,7 @@ absl::StatusOr<ImageInfo> InspectImage(std::string_view bytes) {
       .secure_id = Read32(bytes, 128),
       .capabilities = Read32(bytes, 136),
       .dll = dll,
+      .memory = memory,
       .header_size = header_size,
       .exception_descriptor_offset = descriptor & ~uint32_t{1},
       .imports = std::move(imports),

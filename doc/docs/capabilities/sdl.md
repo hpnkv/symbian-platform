@@ -16,8 +16,18 @@ validate selected firmware.
 | Video | One Window Server window, RGB565 software framebuffer, OpenGL ES 2 renderer in GPU builds, display size and reported refresh rate. |
 | Input | Pointer press, release and continuous motion, arrows, select/enter, escape/back, and focus notifications. |
 | Time | SDL ticks and delay; SDK monotonic `FramePacer` for a refresh cap. |
-| Audio, haptics | SDK `MidiOutput` queues notes through the optional MIDI service; `Vibration` requests HWRM pulses. Apps choose melodies and event timing. SDL's audio and haptic device backends are currently dummy. |
-| Other SDL services | Upstream core APIs are compiled where they do not require a missing platform backend. Joystick, filesystem, sensor, power and dynamic-library backends currently use upstream dummy implementations. |
+| Audio, haptics | SDK `MidiOutput` queues notes through the optional MIDI service; `Vibration` requests HWRM pulses. Apps choose melodies and event timing. The default portable archives use SDL's dummy audio backend. A source-built SDL3 variant provides DevSound playback. |
+| Other SDL services | Upstream core APIs are compiled where they do not require a missing platform backend. Joystick, sensor, power and dynamic-library backends currently use upstream dummy implementations. The default archives also use the dummy filesystem backend. |
+
+Build the optional `symbian_portable_sdl3_app` target from source by adding
+`cpp/symbian/portable/sdl3` with `SYMBIAN_SDL3_APP=ON`. Point
+`SYMBIAN_SDL3_SOURCE` at the SDL3 sources. The application target supplies
+GLES 2 rendering, touch, an on-screen keyboard, Open C threads and filesystem
+paths, RDebug logging, and signed 16-bit PCM playback through DevSound.
+It supports volume keys via Window Server and RemCon. Link one SDL3
+variant per application. The
+[CMake API](../reference/cmake-api.md#sdl3-application-settings) describes the
+optional settings.
 
 The SDL2 and SDL3 Bounce-style Arkanoid targets share game and assets, and
 select the corresponding C/C++ adapter at build time. The game requests GPU

@@ -957,11 +957,11 @@ def prepare(
         stream_config.joinpath("__config_site").write_bytes(
             stream_runtimes["armv6"][1]
         )
-        if legacy_eka2_runtime[1] != stream_runtimes["armv5t"][1]:
-            raise StatusError(
-                Code.DATA_LOSS,
-                "Legacy EKA2 runtime configuration differs from streams",
-            )
+        legacy_config = output / "include/legacy-config"
+        legacy_config.mkdir()
+        legacy_config.joinpath("__config_site").write_bytes(
+            legacy_eka2_runtime[1]
+        )
         (output / "include/config/stdapis").symlink_to(
             "../openc", target_is_directory=True
         )

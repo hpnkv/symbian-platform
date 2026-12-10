@@ -17,16 +17,11 @@ namespace {
 class LifoPolicy final {
  public:
   LifoPolicy()
-      : callbacks{.context = this,
-                  .pick_next =
-                      [](void* absl_nonnull,
-                         std::span<thread::Fiber* absl_nonnull const> ready) {
+      : callbacks{.pick_next =
+                      [](std::span<thread::Fiber* absl_nonnull const> ready) {
                         return ready.size() - 1;
                       },
-                  .notify_ready =
-                      [](void* absl_nonnull context) noexcept {
-                        ++static_cast<LifoPolicy*>(context)->notifications;
-                      }} {}
+                  .notify_ready = [this]() noexcept { ++notifications; }} {}
 
   thread::SchedulerPolicy callbacks;
   std::atomic<int> notifications{0};

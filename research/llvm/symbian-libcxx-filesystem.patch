@@ -1,0 +1,111 @@
+diff --git a/libcxx/include/__filesystem/path.h b/libcxx/include/__filesystem/path.h
+index a63c4ee..4061f66 100644
+--- a/libcxx/include/__filesystem/path.h
++++ b/libcxx/include/__filesystem/path.h
+@@ -80,7 +80,7 @@ struct __can_convert_char<char32_t> {
+
+ template <class _ECharT, __enable_if_t<__can_convert_char<_ECharT>::value, int> = 0>
+ _LIBCPP_HIDE_FROM_ABI bool __is_separator(_ECharT __e) {
+-#  if defined(_LIBCPP_WIN32API)
++#  if defined(_LIBCPP_WIN32API) || defined(__SYMBIAN32__)
+   return __e == _ECharT('/') || __e == _ECharT('\\');
+ #  else
+   return __e == _ECharT('/');
+@@ -468,7 +468,7 @@ public:
+
+ public:
+   // appends
+-#  if defined(_LIBCPP_WIN32API)
++#  if defined(_LIBCPP_WIN32API) || defined(__SYMBIAN32__)
+   _LIBCPP_HIDE_FROM_ABI path& operator/=(const path& __p) {
+     auto __p_root_name      = __p.__root_name();
+     auto __p_root_name_size = __p_root_name.size();
+@@ -604,6 +604,8 @@ public:
+   _LIBCPP_HIDE_FROM_ABI path& make_preferred() _LIBCPP_LIFETIMEBOUND {
+ #  if defined(_LIBCPP_WIN32API)
+     std::replace(__pn_.begin(), __pn_.end(), L'/', L'\\');
++#  elif defined(__SYMBIAN32__)
++    std::replace(__pn_.begin(), __pn_.end(), '\\', '/');
+ #  endif
+     return *this;
+   }
+@@ -799,7 +801,7 @@ public:
+   [[nodiscard]] _LIBCPP_HIDE_FROM_ABI path root_name() const { return string_type(__root_name()); }
+   [[nodiscard]] _LIBCPP_HIDE_FROM_ABI path root_directory() const { return string_type(__root_directory()); }
+   [[nodiscard]] _LIBCPP_HIDE_FROM_ABI path root_path() const {
+-#  if defined(_LIBCPP_WIN32API)
++#  if defined(_LIBCPP_WIN32API) || defined(__SYMBIAN32__)
+     return string_type(__root_path_raw());
+ #  else
+     return root_name().append(string_type(__root_directory()));
+@@ -824,7 +826,9 @@ public:
+   [[nodiscard]] _LIBCPP_HIDE_FROM_ABI bool has_extension() const { return !__extension().empty(); }
+
+   [[nodiscard]] _LIBCPP_HIDE_FROM_ABI bool is_absolute() const {
+-#  if defined(_LIBCPP_WIN32API)
++#  if defined(__SYMBIAN32__)
++    return has_root_name() && has_root_directory();
++#  elif defined(_LIBCPP_WIN32API)
+     __string_view __root_name_str = __root_name();
+     __string_view __root_dir      = __root_directory();
+     if (__root_name_str.size() == 2 && __root_name_str[1] == ':') {
+diff --git a/libcxx/src/filesystem/directory_iterator.cpp b/libcxx/src/filesystem/directory_iterator.cpp
+index 5d682ae..599f5c1 100644
+--- a/libcxx/src/filesystem/directory_iterator.cpp
++++ b/libcxx/src/filesystem/directory_iterator.cpp
+@@ -15,7 +15,9 @@
+ #include <utility>
+
+ #include "error.h"
+-#include "file_descriptor.h"
++#if !defined(__SYMBIAN32__)
++#  include "file_descriptor.h"
++#endif
+
+ #if defined(_LIBCPP_WIN32API)
+ #  define WIN32_LEAN_AND_MEAN
+@@ -136,7 +138,18 @@ public:
+
+   bool advance(error_code& ec) {
+     while (true) {
++#if defined(__SYMBIAN32__)
++      // Resolve metadata with stat when the caller requests it. Open C does
++      // not reliably supply d_type on every filesystem.
++      errno = 0;
++      auto* entry = ::readdir(__stream_);
++      if (!entry && errno)
++        ec = detail::capture_errno();
++      pair<string_view, file_type> str_type_pair{
++          entry ? string_view(entry->d_name) : string_view{}, file_type::none};
++#else
+       auto str_type_pair = detail::posix_readdir(__stream_, ec);
++#endif
+       auto& str          = str_type_pair.first;
+       if (str == "." || str == "..") {
+         continue;
+diff --git a/libcxx/src/filesystem/path_parser.h b/libcxx/src/filesystem/path_parser.h
+index 5968f44..f433a72 100644
+--- a/libcxx/src/filesystem/path_parser.h
++++ b/libcxx/src/filesystem/path_parser.h
+@@ -22,7 +22,7 @@ _LIBCPP_BEGIN_NAMESPACE_FILESYSTEM
+ inline bool isSeparator(path::value_type C) {
+   if (C == '/')
+     return true;
+-#if defined(_LIBCPP_WIN32API)
++#if defined(_LIBCPP_WIN32API) || defined(__SYMBIAN32__)
+   if (C == '\\')
+     return true;
+ #endif
+@@ -324,9 +324,11 @@ private:
+   }
+
+   PosPtr consumeRootName(PosPtr P, PosPtr End) const noexcept {
+-#if defined(_LIBCPP_WIN32API)
++#if defined(_LIBCPP_WIN32API) || defined(__SYMBIAN32__)
+     if (PosPtr Ret = consumeDriveLetter(P, End))
+       return Ret;
++#endif
++#if defined(_LIBCPP_WIN32API)
+     if (PosPtr Ret = consumeNetworkRoot(P, End))
+       return Ret;
+ #endif

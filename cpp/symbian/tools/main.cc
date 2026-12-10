@@ -18,6 +18,7 @@
 
 #include "symbian/e32/e32.h"
 #include "symbian/sdk/exports.h"
+#include "symbian/sis/sis.h"
 
 namespace {
 namespace fs = std::filesystem;
@@ -113,7 +114,8 @@ absl::Status Run(int argc, char* absl_nullable* absl_nonnull argv) {
   }
   const std::string command = argv[1];
   if (command != "proxy-sources" && command != "convert-exe" &&
-      command != "convert-dll" && command != "export-definition") {
+      command != "convert-dll" && command != "export-definition" &&
+      command != "svg-mif") {
     return absl::InvalidArgumentError("Unknown command: " + command);
   }
   Options options;
@@ -122,13 +124,20 @@ absl::Status Run(int argc, char* absl_nullable* absl_nonnull argv) {
       return absl::InvalidArgumentError("Option needs a value");
     }
     const std::string key = argv[i];
-    const bool proxy_option = key == "--output" || key == "--definition" ||
-                              key == "--symbol" || key == "--target-dll";
-    if (const bool conversion_option =
-            key == "--input" || key == "--output" || key == "--import-proxy" ||
-            key == "--uid3" || key == "--capabilities" || key == "--kernel" ||
-            (command == "convert-dll" && key == "--definition");
-        !(command == "proxy-sources" ? proxy_option : conversion_option)) {
+    const bool file_option = key == "--input" || key == "--output";
+    bool allowed = file_option;
+    if (command == "proxy-sources") {
+      allowed = key == "--output" || key == "--definition" ||
+                key == "--symbol" || key == "--target-dll";
+    } else if (command != "svg-mif") {
+      allowed = file_option || key == "--import-proxy" || key == "--uid3" ||
+                key == "--capabilities" || key == "--kernel" ||
+                (command == "convert-dll" && key == "--definition") ||
+                (command == "convert-exe" &&
+                 (key == "--heap-min" || key == "--heap-max" ||
+                  key == "--stack-size"));
+    }
+    if (!allowed) {
       return absl::InvalidArgumentError("Unknown option for " + command + ": " +
                                         key);
     }
@@ -171,6 +180,10 @@ absl::Status Run(int argc, char* absl_nullable* absl_nonnull argv) {
   }
   ABSL_ASSIGN_OR_RETURN(const auto input, Single(options, "--input"));
   ABSL_ASSIGN_OR_RETURN(const auto elf, Read(input));
+  if (command == "svg-mif") {
+    ABSL_ASSIGN_OR_RETURN(const auto mif, symbian::sis::BuildSvgMif(elf));
+    return Write(output, mif, options);
+  }
   if (command == "export-definition") {
     ABSL_ASSIGN_OR_RETURN(const auto definition,
                           symbian::sdk::GenerateExportDefinition(elf));
@@ -197,6 +210,20 @@ absl::Status Run(int argc, char* absl_nullable* absl_nonnull argv) {
   if (kernel != "eka1" && kernel != "eka2") {
     return absl::InvalidArgumentError("--kernel must be eka1 or eka2");
   }
+  symbian::e32::ProcessMemory memory;
+  const auto fields = {std::pair{"--heap-min", &memory.heap_min},
+                       std::pair{"--heap-max", &memory.heap_max},
+                       std::pair{"--stack-size", &memory.stack_size}};
+  for (const auto& [key, field] : fields) {
+    if (!options.contains(key)) {
+      continue;
+    }
+    if (kernel == "eka1") {
+      return absl::InvalidArgumentError("EKA1 uses fixed heap and stack sizes");
+    }
+    ABSL_ASSIGN_OR_RETURN(const auto text, Single(options, key));
+    ABSL_ASSIGN_OR_RETURN(*field, Number(text));
+  }
   absl::StatusOr<std::string> image =
       absl::UnimplementedError("Unsupported profile");
   if (command == "convert-dll") {
@@ -213,10 +240,10 @@ absl::Status Run(int argc, char* absl_nullable* absl_nonnull argv) {
     }
     image = symbian::e32::ConvertEka1Executable(elf, uid, proxies);
   } else if (proxies.empty()) {
-    image = symbian::e32::ConvertPicExecutable(elf, uid, capabilities);
+    image = symbian::e32::ConvertPicExecutable(elf, uid, capabilities, memory);
   } else {
     image = symbian::e32::ConvertImportedExecutable(elf, proxies, uid,
-                                                    capabilities);
+                                                    capabilities, memory);
   }
   ABSL_RETURN_IF_ERROR(image.status());
   return Write(output, *image, options);
@@ -231,8 +258,11 @@ int main(int argc, char* absl_nullable* absl_nonnull argv) {
            "  [--definition DEF] [--import-proxy DSO ...] [--kernel "
            "eka1|eka2]\n"
            "  [--capabilities UINT]\n"
+           "  EKA2 EXE only: [--heap-min BYTES] [--heap-max BYTES] "
+           "[--stack-size BYTES]\n"
            "symbian-native proxy-sources --definition DEF --symbol NAME ...\n"
-           "  --target-dll NAME.dll --output DIRECTORY\n";
+           "  --target-dll NAME.dll --output DIRECTORY\n"
+           "symbian-native svg-mif --input SVG --output MIF\n";
     return 0;
   }
   const absl::Status status = Run(argc, argv);

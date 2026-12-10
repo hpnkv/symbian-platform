@@ -11,6 +11,9 @@ starter, follow [Build an application](../doc/docs/guides/building.md).
 | --- | --- |
 | `e32_probe`, `import_probe`, `pointer_probe`, `abi_probe` | E32 publication, imports, pointer relocation and ARM ABI behavior |
 | `runtime_probe` | C++ runtime, allocation, clocks and selected library contracts |
+| `cpp_abi_probe` | RTTI, emulated thread-local storage and Open C thread stacks |
+| `cpp_exception_probe` | C++ exception propagation across translation units |
+| `filesystem_probe` | Open C backed `std::filesystem` operations |
 | `abseil_allocator_probe`, `abseil_status_probe` | Guest allocation and Abseil Status/StatusOr behavior |
 | `cxx20_probe`, `cxx20_module_probe` | C++20 language features and named-module builds |
 | `dll_probe`, `dll_data_probe`, `dll_lifecycle_probe` | DLL exports, writable data and load/close lifetime |
