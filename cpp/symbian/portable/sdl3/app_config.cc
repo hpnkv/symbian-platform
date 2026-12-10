@@ -15,4 +15,6 @@ __attribute__((weak)) int SymbianSdlSecondTouchRightClick() { return 0; }
 
 __attribute__((weak)) int SymbianSdlInitialVolumePercent() { return -1; }
 
+__attribute__((weak)) int SymbianSdlAudioRate() { return 0; }
+
 }  // extern "C"

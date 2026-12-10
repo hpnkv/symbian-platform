@@ -26,6 +26,11 @@ int SymbianSdlSecondTouchRightClick();
 // Initial DevSound volume in percent, or a negative value for the maximum.
 int SymbianSdlInitialVolumePercent();
 
+// DevSound sample rate in Hz to try first, or 0 for SDL's device rate. SDL
+// opens playback devices at 44.1 kHz or more; an app that mixes at a lower
+// rate can avoid resampling every buffer on the CPU.
+int SymbianSdlAudioRate();
+
 }  // extern "C"
 
 #endif  // SYMBIAN_PORTABLE_SDL3_APP_CONFIG_H_

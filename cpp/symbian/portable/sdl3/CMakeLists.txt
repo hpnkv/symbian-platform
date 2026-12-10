@@ -162,9 +162,12 @@ endif()
 #                    a portrait window, GLES frames are rotated into place.
 #   SECOND_TOUCH_RIGHT_CLICK  A second finger's tap is a right click.
 #   INITIAL_VOLUME   DevSound volume in percent; volume keys step by 10%.
+#   AUDIO_RATE       DevSound sample rate in Hz to try first, such as the
+#                    rate the app mixes at. SDL's device rate is used when
+#                    omitted.
 function(symbian_configure_sdl3_app target)
   cmake_parse_arguments(PARSE_ARGV 1 APP "LANDSCAPE;SECOND_TOUCH_RIGHT_CLICK"
-    "RESOURCE_FOLDER;INITIAL_VOLUME" "")
+    "RESOURCE_FOLDER;INITIAL_VOLUME;AUDIO_RATE" "")
   if(APP_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "${target}: unknown SDL3 settings: ${APP_UNPARSED_ARGUMENTS}")
   endif()
@@ -186,6 +189,14 @@ function(symbian_configure_sdl3_app target)
     # A leading zero would make the generated C++ integer literal octal.
     string(REGEX REPLACE "^0+([0-9])" "\\1" volume "${APP_INITIAL_VOLUME}")
   endif()
+  set(audio_rate 0)
+  if(DEFINED APP_AUDIO_RATE)
+    if(NOT APP_AUDIO_RATE MATCHES "^[1-9][0-9]*$" OR APP_AUDIO_RATE LESS 8000 OR
+       APP_AUDIO_RATE GREATER 96000)
+      message(FATAL_ERROR "${target}: AUDIO_RATE must be 8000..96000")
+    endif()
+    set(audio_rate ${APP_AUDIO_RATE})
+  endif()
   set(landscape 0)
   if(APP_LANDSCAPE)
     set(landscape 1)
@@ -200,6 +211,7 @@ const char* SymbianSdlResourceFolder() { return ${folder}; }
 int SymbianSdlLandscape() { return ${landscape}; }
 int SymbianSdlSecondTouchRightClick() { return ${right_click}; }
 int SymbianSdlInitialVolumePercent() { return ${volume}; }
+int SymbianSdlAudioRate() { return ${audio_rate}; }
 }
 ")
   target_sources(${target} PRIVATE "${source}")

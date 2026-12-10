@@ -5,6 +5,7 @@
 #include <new>
 #include <span>
 
+#include "app_config.h"
 #include "guest_pcm16.h"
 #include "guest_volume_keys.h"
 #include "symbian_guest_services.h"
@@ -158,8 +159,11 @@ struct SDL_PrivateAudioData final : MDevSoundObserver {
 
   void InitializeComplete(TInt error) override {
     if (error == KErrNone) {
-      // Prefer the rate the app asked for, then common device rates.
-      const int rates[] = {device->spec.freq, 44100, 48000, 22050, 16000, 8000};
+      // Prefer the app's configured rate, then the rate SDL asked for, then
+      // common device rates.
+      const int app_rate = SymbianSdlAudioRate();
+      const int rates[] = {app_rate > 0 ? app_rate : device->spec.freq,
+                           device->spec.freq, 44100, 48000, 22050, 16000, 8000};
       initialized = true;
       error = symbian::ConfigurePcm16(sink, rates, &format);
       if (error == KErrNone) {
